@@ -79,6 +79,15 @@ def _center_pos(width: int, height: int):
     return int(x), int(y)
 
 
+def _has_existing_window(title: str = WINDOW_TITLE) -> bool:
+    if os.name != "nt":
+        return False
+    try:
+        return bool(ctypes.windll.user32.FindWindowW(None, title))
+    except Exception:
+        return False
+
+
 def _focus_existing_window(title: str = WINDOW_TITLE) -> bool:
     if os.name != "nt":
         return False
@@ -101,15 +110,11 @@ def _notify_error(title: str, message: str):
             print(f"[{title}] {message}", file=sys.stderr, flush=True)
     except Exception:
         pass
-    try:
-        import tkinter as tk
-        from tkinter import messagebox
-        root = tk.Tk()
-        root.withdraw()
-        messagebox.showerror(title, message)
-        root.destroy()
-    except Exception:
-        pass
+    if os.name == "nt":
+        try:
+            ctypes.windll.user32.MessageBoxW(0, str(message), str(title), 0x00000010)
+        except Exception:
+            pass
 
 
 def find_data_web_dir(cli_dir: str = "") -> str:
@@ -191,10 +196,87 @@ def _inventory_path(data_web_dir: str) -> str:
     return os.path.join(APP_DIR, "inventory.json")
 
 
-def _try_push_existing(port: int, payload: dict) -> bool:
-    for p in range(port, port + 5):
+def _runtime_file() -> str:
+    local_app = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+    return os.path.join(local_app, "StarRailHub", "calc", "runtime.json")
+
+
+def _is_pid_alive(pid: int) -> bool:
+    if not pid or pid <= 0:
+        return False
+    if os.name == "nt":
         try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{p}/api/status", timeout=0.8) as r:
+            kernel32 = ctypes.windll.kernel32
+            h = kernel32.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
+            if not h:
+                return False
+            try:
+                code = ctypes.c_ulong(0)
+                if kernel32.GetExitCodeProcess(h, ctypes.byref(code)):
+                    return code.value == 259  # STILL_ACTIVE
+            finally:
+                kernel32.CloseHandle(h)
+        except Exception:
+            return False
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except Exception:
+        return False
+
+
+def _read_live_runtime_port():
+    try:
+        with open(_runtime_file(), encoding="utf-8") as f:
+            d = json.load(f)
+        pid = int(d.get("pid") or 0)
+        port = int(d.get("port") or 0)
+        if port > 0 and _is_pid_alive(pid):
+            return port
+    except Exception:
+        pass
+    return None
+
+
+def _write_runtime_info(port: int):
+    try:
+        p = _runtime_file()
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump({"pid": os.getpid(), "port": int(port)}, f)
+    except Exception:
+        pass
+
+
+def _clear_runtime_info():
+    try:
+        p = _runtime_file()
+        if os.path.isfile(p):
+            with open(p, encoding="utf-8") as f:
+                d = json.load(f)
+            if int(d.get("pid") or 0) == os.getpid():
+                os.remove(p)
+    except Exception:
+        pass
+
+
+def _try_push_existing(port: int, payload: dict) -> bool:
+    live_port = _read_live_runtime_port()
+    has_win = _has_existing_window(WINDOW_TITLE)
+    # 冷启动快速路径：既无已打开窗口也无存活实例 PID，直接跳过 5 端口超时探测（省去 ~4s）
+    if os.name == "nt" and not has_win and not live_port:
+        return False
+
+    ports = []
+    if live_port:
+        ports.append(live_port)
+    for p in range(port, port + 5):
+        if p not in ports:
+            ports.append(p)
+
+    for p in ports:
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{p}/api/status", timeout=0.35) as r:
                 info = json.loads(r.read().decode("utf-8"))
             if info.get("server") != "calc_app.py":
                 continue
@@ -209,7 +291,7 @@ def _try_push_existing(port: int, payload: dict) -> bool:
                     "X-SR-Request": "1",
                 },
             )
-            with urllib.request.urlopen(req, timeout=1.5) as pr:
+            with urllib.request.urlopen(req, timeout=1.0) as pr:
                 return pr.status == 200
         except Exception:
             continue
@@ -385,7 +467,7 @@ def _start_local_server(port: int, ui_dir: str, data_web_dir: str, inv_path: str
                 return self._json(200, {
                     "ok": True,
                     "server": "calc_app.py",
-                    "version": "1.2.0",
+                    "version": "1.2.1",
                     "inventoryRev": inv.get("rev", 0),
                     "inventoryCount": inv.get("count", 0),
                 })
@@ -504,6 +586,7 @@ def main(argv=None) -> int:
 
     t = threading.Thread(target=httpd.serve_forever, name="sr-calc-http", daemon=True)
     t.start()
+    _write_runtime_info(port)
 
     qs = urllib.parse.urlencode({"desktop": "1", **push_payload})
     url = f"http://127.0.0.1:{port}/index.html?{qs}"
@@ -585,6 +668,7 @@ def main(argv=None) -> int:
         else:
             webview.start(**start_kw)
     finally:
+        _clear_runtime_info()
         try:
             httpd.shutdown()
             httpd.server_close()
