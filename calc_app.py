@@ -125,7 +125,17 @@ def find_data_web_dir(cli_dir: str = "") -> str:
 
     p1 = os.path.dirname(APP_DIR)
     p2 = os.path.dirname(p1)
-    for base in (APP_DIR, p1, p2, os.path.join(p1, "StarRail MagicData"), os.path.join(p2, "StarRail MagicData")):
+    for base in (
+        APP_DIR,
+        os.path.join(p1, "StarRail-MagicData"),
+        os.path.join(p1, "StarRail MagicData"),
+        os.path.join(p1, "StarRail-DataHub"),
+        os.path.join(p1, "data"),
+        p1,
+        os.path.join(p2, "StarRail-MagicData"),
+        os.path.join(p2, "StarRail MagicData"),
+        p2,
+    ):
         candidates.append(os.path.join(base, "web"))
         candidates.append(base)
 
