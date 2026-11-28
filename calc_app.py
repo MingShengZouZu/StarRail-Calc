@@ -146,17 +146,31 @@ def find_data_web_dir(cli_dir: str = "") -> str:
 
 
 def _find_ui_dir(data_web_dir: str) -> str:
-    """当 EXE 放在根目录时，前端文件可能在自身目录或 modules/calc/ 下。"""
-    if os.path.isfile(os.path.join(APP_DIR, "index.html")) and os.path.isfile(os.path.join(APP_DIR, "calc.js")):
-        return APP_DIR
-    cand = os.path.join(APP_DIR, "modules", "calc")
-    if os.path.isfile(os.path.join(cand, "index.html")) and os.path.isfile(os.path.join(cand, "calc.js")):
-        return cand
+    """按优先级寻找计算器前端目录（含 index.html + calc.js）：
+    1. APP_DIR（独立解压目录）
+    2. APP_DIR/modules/calc（EXE 放在 MagicData 根目录时）
+    3. data_web_dir 同级 modules/calc
+    4. PyInstaller --onefile 内嵌的 calc_ui/ 兜底目录
+    """
+    candidates = [
+        APP_DIR,
+        os.path.join(APP_DIR, "modules", "calc"),
+    ]
     parent = os.path.dirname(data_web_dir) if os.path.basename(data_web_dir).lower() == "web" else data_web_dir
-    cand2 = os.path.join(parent, "modules", "calc")
-    if os.path.isfile(os.path.join(cand2, "index.html")) and os.path.isfile(os.path.join(cand2, "calc.js")):
-        return cand2
+    candidates.append(os.path.join(parent, "modules", "calc"))
+    meipass = getattr(sys, "_MEIPASS", "")
+    if meipass:
+        candidates.append(os.path.join(meipass, "calc_ui"))
+    for cand in candidates:
+        if os.path.isfile(os.path.join(cand, "index.html")) and os.path.isfile(os.path.join(cand, "calc.js")):
+            return cand
     return APP_DIR
+
+
+def _profile_dir() -> str:
+    """将计算器 WebView2 缓存放在共享应用数据目录，避免污染 MagicData/data/。"""
+    local_app = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+    return os.path.join(local_app, "StarRailHub", "calc", "webview_profile")
 
 
 def _inventory_path(data_web_dir: str) -> str:
@@ -361,7 +375,7 @@ def _start_local_server(port: int, ui_dir: str, data_web_dir: str, inv_path: str
                 return self._json(200, {
                     "ok": True,
                     "server": "calc_app.py",
-                    "version": "1.1.0",
+                    "version": "1.1.1",
                     "inventoryRev": inv.get("rev", 0),
                     "inventoryCount": inv.get("count", 0),
                 })
@@ -372,7 +386,12 @@ def _start_local_server(port: int, ui_dir: str, data_web_dir: str, inv_path: str
                 return self._send(204, b"", "image/x-icon")
 
             rel = urllib.parse.unquote(path.lstrip("/")) or "index.html"
-            full = _safe_file(ui_dir, rel) or _safe_file(data_web_dir, rel)
+            # 计算器自有前端入口禁止回退到宿主 data_web_dir（避免误展示图鉴页面）
+            calc_own_files = {"index.html", "calc.js", "calc.css"}
+            if rel.lower() in calc_own_files:
+                full = _safe_file(ui_dir, rel)
+            else:
+                full = _safe_file(ui_dir, rel) or _safe_file(data_web_dir, rel)
             if not full:
                 return self._send(404, "not found", "text/plain; charset=utf-8")
             ext = os.path.splitext(full)[1].lower()
@@ -538,7 +557,7 @@ def main(argv=None) -> int:
             except Exception:
                 pass
 
-    profile_dir = os.path.join(os.path.dirname(inv_path), "webview_profile_calc")
+    profile_dir = _profile_dir()
     os.makedirs(profile_dir, exist_ok=True)
     start_kw = {
         "gui": "edgechromium" if os.name == "nt" else None,
