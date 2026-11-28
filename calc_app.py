@@ -385,7 +385,7 @@ def _start_local_server(port: int, ui_dir: str, data_web_dir: str, inv_path: str
                 return self._json(200, {
                     "ok": True,
                     "server": "calc_app.py",
-                    "version": "1.1.1",
+                    "version": "1.2.0",
                     "inventoryRev": inv.get("rev", 0),
                     "inventoryCount": inv.get("count", 0),
                 })

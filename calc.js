@@ -39,7 +39,8 @@
       relicFrom: 0,
       relicTo: 15,
       activeTab: 'plan', // 'plan' | 'mats' | 'routes' | 'inventory'
-      traceOpen: true,
+      traceOpen: false,
+      ocrCollapsed: false,
       traceMountedCid: null,
       traceSummary: null, // { cid, credits, mats, preset, activeCount, totalCount }
       lastRecCharId: null,
@@ -243,65 +244,71 @@
            <span class="ocr-c-meta">监听本机 <code>POST /api/inventory</code>，可直接用 StarRailOCR 实时回填或导入本地 JSON</span>`;
 
       let resHtml = '';
+      let compactStamHtml = '';
       if (st) {
         const pPct = Math.min(100, Math.round((st.power / Math.max(1, st.powerMax)) * 100));
         const isFull = st.power >= st.powerMax;
         const fuelPower = st.fuel * (st.fuelPowerValue || 60);
         const covPct = needStam > 0 ? Math.min(100, Math.round((sc.deduct / needStam) * 100)) : (sc.deduct > 0 ? 100 : 0);
-        resHtml = `
-          <div class="ocr-res-grid">
-            <div class="ocr-res-card ${o.usePower ? 'is-checked' : ''} ${isFull ? 'is-full' : ''}">
-              <div class="ocr-res-top">
-                <label><input type="checkbox" data-stam-opt="usePower" ${o.usePower ? 'checked' : ''}> 开拓力</label>
-                ${isFull ? '<span class="ocr-full-tag">已满</span>' : `<span>${pPct}%</span>`}
+        if (state.ocrCollapsed) {
+          compactStamHtml = `<span class="ocr-c-compact">开拓力 <b>${fmt(st.power)}/${fmt(st.powerMax)}</b>${needStam > 0 ? ` · 覆盖 <b>${covPct}%</b>` : ''}</span>`;
+        } else {
+          resHtml = `
+            <div class="ocr-res-grid">
+              <div class="ocr-res-card is-toggleable ${o.usePower ? 'is-checked' : ''} ${isFull ? 'is-full' : ''}" data-stam-card="usePower">
+                <div class="ocr-res-top">
+                  <label><input type="checkbox" data-stam-opt="usePower" ${o.usePower ? 'checked' : ''}> 开拓力</label>
+                  ${isFull ? '<span class="ocr-full-tag">已满</span>' : `<span>${pPct}%</span>`}
+                </div>
+                <div class="ocr-res-val">${fmt(st.power)}<small>/ ${fmt(st.powerMax)}</small></div>
+                <div class="ocr-prog ${isFull ? 'is-full' : ''}"><i style="width:${pPct}%"></i></div>
               </div>
-              <div class="ocr-res-val">${fmt(st.power)}<small>/ ${fmt(st.powerMax)}</small></div>
-              <div class="ocr-prog ${isFull ? 'is-full' : ''}"><i style="width:${pPct}%"></i></div>
+              <div class="ocr-res-card is-toggleable ${o.useReserved ? 'is-checked' : ''}" data-stam-card="useReserved">
+                <div class="ocr-res-top">
+                  <label><input type="checkbox" data-stam-opt="useReserved" ${o.useReserved ? 'checked' : ''}> 后备开拓力</label>
+                  <span>上限 2,400</span>
+                </div>
+                <div class="ocr-res-val">${fmt(st.reservedPower)}</div>
+                <div class="ocr-prog"><i style="width:${Math.min(100, Math.round((st.reservedPower / 2400) * 100))}%"></i></div>
+              </div>
+              <div class="ocr-res-card is-toggleable ${o.useFuel ? 'is-checked' : ''}" data-stam-card="useFuel">
+                <div class="ocr-res-top">
+                  <label><input type="checkbox" data-stam-opt="useFuel" ${o.useFuel ? 'checked' : ''}> 燃料</label>
+                  <span>+${st.fuelPowerValue || 60}/个</span>
+                </div>
+                <div class="ocr-res-val">${fmt(st.fuel)}<small>= ${fmt(fuelPower)} 体力</small></div>
+              </div>
+              <div class="ocr-res-card">
+                <div class="ocr-res-top">
+                  <span>星琼 · 总可用</span>
+                  <span>合计 ${fmt(st.totalAvailablePower)}</span>
+                </div>
+                <div class="ocr-res-val jade">${fmt(st.stellarJade || 0)}<small>星琼</small></div>
+              </div>
             </div>
-            <div class="ocr-res-card ${o.useReserved ? 'is-checked' : ''}">
-              <div class="ocr-res-top">
-                <label><input type="checkbox" data-stam-opt="useReserved" ${o.useReserved ? 'checked' : ''}> 后备开拓力</label>
-                <span>上限 2,400</span>
-              </div>
-              <div class="ocr-res-val">${fmt(st.reservedPower)}</div>
-              <div class="ocr-prog"><i style="width:${Math.min(100, Math.round((st.reservedPower / 2400) * 100))}%"></i></div>
-            </div>
-            <div class="ocr-res-card ${o.useFuel ? 'is-checked' : ''}">
-              <div class="ocr-res-top">
-                <label><input type="checkbox" data-stam-opt="useFuel" ${o.useFuel ? 'checked' : ''}> 燃料</label>
-                <span>+${st.fuelPowerValue || 60}/个</span>
-              </div>
-              <div class="ocr-res-val">${fmt(st.fuel)}<small>= ${fmt(fuelPower)} 体力</small></div>
-            </div>
-            <div class="ocr-res-card">
-              <div class="ocr-res-top">
-                <span>星琼 · 总可用体力</span>
-                <span>合计 ${fmt(st.totalAvailablePower)}</span>
-              </div>
-              <div class="ocr-res-val jade">${fmt(st.stellarJade || 0)}<small>星琼</small></div>
-            </div>
-          </div>
-          ${needStam > 0 ? `
-            <div class="ocr-cover">
-              <div class="ocr-cover-head">
-                <span>已勾选抵扣 <b>${fmt(sc.deduct)}</b> / 本次需刷 <b>${fmt(needStam)}</b> 开拓力</span>
-                ${sc.netStamina <= 0
-                  ? '<span class="ok">✓ 现有体力已足够刷齐</span>'
-                  : `<span>覆盖 <b>${covPct}%</b> · 还差 <b>${fmt(sc.netStamina)}</b>（约 ${sc.netDays} 天${fmtEtaDate(sc.netDays) ? ` · 预计 ${fmtEtaDate(sc.netDays)}` : ''}）</span>`}
-              </div>
-              <div class="ocr-prog ${sc.netStamina <= 0 ? 'is-ok' : ''}"><i style="width:${covPct}%"></i></div>
-            </div>` : ''}`;
+            ${needStam > 0 ? `
+              <div class="ocr-cover">
+                <div class="ocr-cover-head">
+                  <span>已勾选抵扣 <b>${fmt(sc.deduct)}</b> / 本次需刷 <b>${fmt(needStam)}</b> 开拓力</span>
+                  ${sc.netStamina <= 0
+                    ? '<span class="ok">✓ 现有体力已足够刷齐</span>'
+                    : `<span>覆盖 <b>${covPct}%</b> · 还差 <b>${fmt(sc.netStamina)}</b>（约 ${sc.netDays} 天${fmtEtaDate(sc.netDays) ? ` · 预计 ${fmtEtaDate(sc.netDays)}` : ''}）</span>`}
+                </div>
+                <div class="ocr-prog ${sc.netStamina <= 0 ? 'is-ok' : ''}"><i style="width:${covPct}%"></i></div>
+              </div>` : ''}`;
+        }
       }
       return `
-        <div class="ocr-console ocr-bar ${ocr.exists ? 'is-on' : 'is-off'} ${state.ocrPulse ? 'is-pulse' : ''}" id="ocr-bar">
+        <div class="ocr-console ocr-bar ${ocr.exists ? 'is-on' : 'is-off'} ${state.ocrPulse ? 'is-pulse' : ''} ${state.ocrCollapsed ? 'is-collapsed' : ''}" id="ocr-bar">
           <div class="ocr-c-head">
-            <div class="ocr-c-title">${statusHtml}</div>
+            <div class="ocr-c-title">${statusHtml}${compactStamHtml}</div>
             <div class="ocr-c-acts">
               <button type="button" class="chip sm" id="ocr-sync-btn" title="从本机服务拉取最新 StarRailOCR 数据">刷新同步</button>
               <button type="button" class="chip sm" id="ocr-import-btn" title="手动选择 inventory.json 或 stamina.json">导入 JSON</button>
               <input type="file" id="ocr-file-input" accept=".json,application/json" hidden>
               ${ocr.exists ? '<button type="button" class="chip sm" id="ocr-restore-btn" title="清除手动微调并恢复为 OCR 数值">恢复 OCR</button>' : ''}
-              ${ocr.exists ? '<button type="button" class="chip sm" id="ocr-clear-btn" title="清空已同步的背包与体力数据">清空库存</button>' : ''}
+              ${ocr.exists ? '<button type="button" class="chip sm ghost-chip" id="ocr-clear-btn" title="清空已同步的背包与体力数据">清空</button>' : ''}
+              ${st ? `<button type="button" class="chip sm ghost-chip" id="ocr-collapse-btn" title="${state.ocrCollapsed ? '展开体力与资源面板' : '收起体力面板以腾出空间'}">${state.ocrCollapsed ? '展开 ▾' : '收起 ▴'}</button>` : ''}
             </div>
           </div>
           ${resHtml}
@@ -346,6 +353,23 @@
       };
       const ocrClrBtn = root.querySelector('#ocr-clear-btn');
       if (ocrClrBtn) ocrClrBtn.onclick = () => { clearServerInventory(); };
+      const colBtn = root.querySelector('#ocr-collapse-btn');
+      if (colBtn) colBtn.onclick = () => {
+        state.ocrCollapsed = !state.ocrCollapsed;
+        if (calcOcrHost) {
+          calcOcrHost.innerHTML = renderOcrBar(state.lastTotals);
+          bindOcrConsole(calcOcrHost);
+        }
+      };
+      root.querySelectorAll('[data-stam-card]').forEach(card => {
+        card.onclick = (ev) => {
+          if (ev.target.closest('input, label')) return;
+          const chk = card.querySelector('[data-stam-opt]');
+          if (!chk) return;
+          chk.checked = !chk.checked;
+          chk.dispatchEvent(new Event('change'));
+        };
+      });
       root.querySelectorAll('[data-stam-opt]').forEach(chk => {
         chk.onchange = () => {
           state.staminaOpts[chk.dataset.stamOpt] = !!chk.checked;
@@ -493,7 +517,7 @@
               <div class="slot-info">
                 <div class="slot-name">${esc(c.name)}</div>
                 <div class="slot-meta"><span class="stars r${c.rarity}">${star(c.rarity)}</span> · ${esc(c.element)} · ${esc(c.path)}</div>
-                <a class="slot-link" href="#/c/${c.id}" onclick="event.stopPropagation()">查看角色详情 →</a>
+                <div class="slot-sub-hint">点击卡片更换角色</div>
               </div>
             </div>
           ` : `
@@ -531,7 +555,10 @@
           <div class="slot-head">
             <span class="slot-tag">光锥 <em class="opt">可选</em></span>
             <div class="slot-head-acts">
-              <button type="button" class="chip sm" data-pick="lc">${lc ? '更换' : '选择光锥'}</button>
+              <label class="sync-toggle" title="跟随角色等级区间自动变化">
+                <input type="checkbox" id="calc-lc-sync" ${state.lcSync ? 'checked' : ''}> 同步
+              </label>
+              <button type="button" class="chip sm" data-pick="lc">${lc ? '更换' : '选择'}</button>
               ${lc ? '<button type="button" class="chip sm ghost-chip" data-clear="lc">清空</button>' : ''}
             </div>
           </div>
@@ -543,22 +570,19 @@
               <div class="slot-info">
                 <div class="slot-name">${esc(lc.name)}</div>
                 <div class="slot-meta"><span class="stars r${lc.rarity}">${star(lc.rarity)}</span>${lc.path ? ' · ' + esc(lc.path) : ''}</div>
-                ${c && lc.path && lc.path !== c.path ? `<div class="slot-warn-mini">命途与 ${esc(c.name)}（${esc(c.path)}）不同</div>` : ''}
+                ${c && lc.path && lc.path !== c.path ? `<div class="slot-warn-mini">命途与 ${esc(c.name)} 不同</div>` : '<div class="slot-sub-hint">点击卡片更换光锥</div>'}
               </div>
             </div>
           ` : `
             <button type="button" class="slot-empty" data-pick="lc">
               <span class="slot-plus">+</span>
               <span>点击选择搭配光锥</span>
-              <span class="hint">${c ? `已选 ${esc(c.name)}，弹窗默认优先展示「${esc(c.path)}」光锥` : '可独立于角色单独计算光锥材料'}</span>
+              <span class="hint">${c ? `优先展示「${esc(c.path)}」光锥` : '可独立计算光锥材料'}</span>
             </button>
           `}
           <div class="slot-lv">
             <div class="slot-lv-row">
               <span class="slot-lv-lbl">等级区间</span>
-              <label class="sync-toggle" title="跟随角色等级区间自动变化">
-                <input type="checkbox" id="calc-lc-sync" ${state.lcSync ? 'checked' : ''}> 同步角色
-              </label>
               <span class="slot-lv-inputs">
                 <input type="number" class="lv-num" data-lv="lFrom" min="1" max="${MAXLV}" value="${lx}" aria-label="光锥起始等级">
                 <span class="lv-arrow">→</span>
@@ -623,9 +647,9 @@
               </span>
             </div>
             <div class="slot-quick">
-              <button type="button" class="chip sm ${state.relicCount === 6 && state.relicFrom === 0 && state.relicTo === 15 ? 'on' : ''}" data-qrel="6,0,15">6件 +0→+15</button>
-              <button type="button" class="chip sm ${state.relicCount === 4 && state.relicFrom === 0 && state.relicTo === 15 ? 'on' : ''}" data-qrel="4,0,15">4件 +0→+15</button>
-              <button type="button" class="chip sm ${state.relicCount === 0 ? 'on' : ''}" data-qrel="0,0,15">不计强化</button>
+              <button type="button" class="chip sm ${state.relicCount === 6 && state.relicFrom === 0 && state.relicTo === 15 ? 'on' : ''}" data-qrel="6,0,15">6件 +15</button>
+              <button type="button" class="chip sm ${state.relicCount === 4 && state.relicFrom === 0 && state.relicTo === 15 ? 'on' : ''}" data-qrel="4,0,15">4件 +15</button>
+              <button type="button" class="chip sm ${state.relicCount === 0 ? 'on' : ''}" data-qrel="0,0,15">不计</button>
             </div>
             <div class="relic-enh-sum">
               ${rel.exp > 0
@@ -850,27 +874,46 @@
       }
       state.traceMountedCid = c.id;
       const withTraces = localStorage.getItem('sr.traces') !== '0';
+      const presetDefs = [
+        { id: 'full', label: '全满', tip: '全部行迹点满' },
+        { id: 'advanced', label: '进阶', tip: '1/10/10/10 + 全部额外能力与属性' },
+        { id: 'common', label: '常用', tip: '1/8/8/8 + 全部额外能力与属性' },
+        { id: 'starter', label: '开荒', tip: '1/6/6/6 + 关键额外能力' },
+        { id: 'none', label: '不计', tip: '清空行迹消耗' },
+      ];
       calcTraceBox.innerHTML = `
-        <div class="panel calc-trace-panel">
+        <div class="panel calc-trace-panel ${state.traceOpen ? 'is-open' : ''}">
           <div class="calc-trace-head">
             <div class="calc-trace-title">
-              <h3>${esc(c.name)} · 行迹图规划</h3>
+              <h3>${esc(c.name)} · 行迹</h3>
               <span class="badge" id="calc-trace-badge">加载行迹图…</span>
             </div>
-            <button type="button" class="chip sm" id="calc-trace-toggle">${state.traceOpen ? '收起行迹图' : '展开行迹图'}</button>
+            <div class="calc-trace-bar-acts">
+              <div class="calc-trace-presets" role="group" aria-label="快捷行迹档位">
+                ${presetDefs.map(p => `<button type="button" class="chip sm" data-quick-preset="${p.id}" title="${p.tip}">${p.label}</button>`).join('')}
+              </div>
+              <button type="button" class="chip sm accent-chip" id="calc-trace-toggle">${state.traceOpen ? '收起图 ▴' : '行迹图 ▾'}</button>
+            </div>
           </div>
           <div class="calc-trace-stage" ${state.traceOpen ? '' : 'hidden'}></div>
         </div>`;
 
       const stage = calcTraceBox.querySelector('.calc-trace-stage');
       const tog = calcTraceBox.querySelector('#calc-trace-toggle');
+      calcTraceBox.querySelectorAll('[data-quick-preset]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const target = stage.querySelector(`.tr-preset-btn[data-preset="${btn.dataset.quickPreset}"]`);
+          if (target) target.click();
+        });
+      });
       if (tog) {
         tog.addEventListener('click', () => {
           const panel = calcTraceBox.querySelector('.calc-trace-panel');
           const apply = () => {
             state.traceOpen = !state.traceOpen;
             stage.hidden = !state.traceOpen;
-            tog.textContent = state.traceOpen ? '收起行迹图' : '展开行迹图';
+            if (panel) panel.classList.toggle('is-open', state.traceOpen);
+            tog.textContent = state.traceOpen ? '收起图 ▴' : '行迹图 ▾';
           };
           if (window.SRAnim && window.SRAnim.smoothSize && panel) window.SRAnim.smoothSize(panel, apply);
           else apply();
@@ -907,6 +950,9 @@
       if (!s) { badge.textContent = '使用默认满行迹'; return; }
       const pMap = { none: '不计行迹', starter: '开荒 1/6/6/6', common: '常用 1/8/8/8', advanced: '进阶 1/10/10/10', full: '全满', custom: '自定义' };
       badge.textContent = `${pMap[s.preset] || '自定义'} · 信用点 ${fmt(s.credits)}`;
+      calcTraceBox.querySelectorAll('[data-quick-preset]').forEach(btn => {
+        btn.classList.toggle('on', btn.dataset.quickPreset === s.preset);
+      });
     }
 
     function matChipOcr(id, need) {
@@ -1657,31 +1703,29 @@
       const outHtml = `
         ${calcOcrHost ? '' : renderOcrBar(t)}
         <div class="calc-dash">
-          <div class="dash-card" data-dash="credits">
+          <div class="dash-card dash-credits" data-dash="credits" title="${esc(creditParts.join(' · ') || '')}">
             <div class="dk">本次养成总信用点</div>
             <div class="dv gold">${fmt(grandCredits)}</div>
             <div class="ds">${creditSubHtml}</div>
             ${hasBagCredits && grandCredits > 0 ? `<div class="dash-prog"><i style="width:${creditPct}%"></i></div>` : ''}
           </div>
-          <div class="dash-card" data-dash="stamina">
+          <div class="dash-card dash-stamina" data-dash="stamina">
             <div class="dk">预计总开拓力</div>
             <div class="dv">${fmt(t.stamina)}</div>
             <div class="ds">${staminaSubText(t)}</div>
           </div>
-          <div class="dash-card" data-dash="runs">
+          <div class="dash-card dash-runs" data-dash="runs">
             <div class="dk">刷取总次数</div>
             <div class="dv">${fmt(t.runs)} 次</div>
             <div class="ds">花萼 ${t.calyxRuns} · 虚影 ${t.stagnantRuns} · 周本 ${t.echoRuns} · 已备齐 ${t.readyPct}%</div>
             ${hasEntity ? `<div class="dash-prog"><i style="width:${t.readyPct}%"></i></div>` : ''}
           </div>
-          <div class="dash-card" data-dash="echo">
+          <div class="dash-card dash-echo" data-dash="echo">
             <div class="dk">历战余响（周本）</div>
             <div class="dv">${fmt(t.echoRuns)} 次</div>
             <div class="ds">${t.weeks ? `约需 ${t.weeks} 周（每周 3 次）` : '<span class="dash-ok">无需刷周本 / 已齐</span>'}</div>
           </div>
         </div>
-
-        ${hasEntity && (cRes && lcRes) ? `<div class="calc-total"><span>角色+光锥升级晋阶总信用点</span><b>${fmt(ascAndExpCredits)}</b><span class="hint">（不含行迹与遗器强化）</span></div>` : ''}
 
         <div class="calc-tabs" role="tablist">
           <button type="button" class="calc-tab-btn ${state.activeTab === 'plan' ? 'on' : ''}" data-tab="plan">刷取计划</button>
