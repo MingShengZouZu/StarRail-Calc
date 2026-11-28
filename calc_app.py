@@ -15,6 +15,7 @@ import ctypes
 import glob
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -24,10 +25,14 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import starrail_hub
+
 APP_DIR = (os.path.dirname(os.path.abspath(sys.executable))
            if getattr(sys, "frozen", False)
            else os.path.dirname(os.path.abspath(__file__)))
 
+APP_ID = "calc"
+APP_VERSION = "1.3.0"
 WINDOW_TITLE = "养成计算器 - StarRail-Calc"
 DEFAULT_PORT = 8732
 CALC_WIDTH = 940
@@ -117,8 +122,209 @@ def _notify_error(title: str, message: str):
             pass
 
 
-def find_data_web_dir(cli_dir: str = "") -> str:
-    """按优先级定位数据库 web 数据目录（含 data.js / data.json / srdata.js / assets/）。"""
+def _log_event(hub_root: str, level: str, message: str):
+    if not hub_root:
+        return
+    try:
+        lp = starrail_hub.log_path(APP_ID, hub_root)
+        os.makedirs(os.path.dirname(lp), exist_ok=True)
+        ts = time.strftime("%Y-%m-%d %H:%M:%S")
+        with open(lp, "a", encoding="utf-8") as f:
+            f.write(f"[{ts}] [{level}] {message}\n")
+    except Exception:
+        pass
+
+
+def _ensure_dotnet_remote_sources_config():
+    """在打包版 (--onedir) 首次初始化 CLR 前确保同级存在 .exe.config 启用 loadFromRemoteSources，
+    避免低完整性目录或浏览器下载解压后的 Zone.Identifier 触发 .NET 0x80131515 异常。"""
+    if os.name != "nt" or not getattr(sys, "frozen", False):
+        return
+    try:
+        cfg_path = sys.executable + ".config"
+        if os.path.isfile(cfg_path):
+            return
+        with open(cfg_path, "w", encoding="utf-8") as f:
+            f.write(
+                '<?xml version="1.0" encoding="utf-8"?>\n'
+                "<configuration>\n"
+                "  <runtime>\n"
+                '    <loadFromRemoteSources enabled="true"/>\n'
+                "  </runtime>\n"
+                "</configuration>\n"
+            )
+    except Exception:
+        pass
+
+
+def _ensure_pythonnet_ascii_path():
+    """修复 Windows 下 pythonnet/clr_loader 在中文路径加载 Python.Runtime.dll 失败的问题。"""
+    if os.name != "nt":
+        return
+    try:
+        import pythonnet as _pn
+        src_rt = os.path.join(os.path.dirname(os.path.abspath(_pn.__file__)), "runtime")
+        src_dll = os.path.join(src_rt, "Python.Runtime.dll")
+        if not os.path.isfile(src_dll) or src_dll.isascii():
+            return
+        candidates = [
+            os.path.join(os.environ.get("LOCALAPPDATA") or "", "StarRailHub", "pythonnet_rt"),
+            os.path.join(os.environ.get("PROGRAMDATA") or r"C:\ProgramData", "StarRailHub", "pythonnet_rt"),
+        ]
+        ascii_base = ""
+        for c in candidates:
+            if c and c.isascii():
+                try:
+                    os.makedirs(os.path.join(c, "runtime"), exist_ok=True)
+                    ascii_base = c
+                    break
+                except OSError:
+                    continue
+        if not ascii_base:
+            return
+        dst_rt = os.path.join(ascii_base, "runtime")
+        for fn in os.listdir(src_rt):
+            sp = os.path.join(src_rt, fn)
+            dp = os.path.join(dst_rt, fn)
+            if os.path.isfile(sp):
+                if (not os.path.isfile(dp)) or os.path.getsize(sp) != os.path.getsize(dp):
+                    shutil.copy2(sp, dp)
+        _pn.__file__ = os.path.join(ascii_base, "__init__.py")
+    except Exception:
+        pass
+
+
+def _prompt_first_run_data_root() -> str:
+    """首次启动时弹出原生引导窗，让用户选择 StarRailHub 全生态共享数据与缓存目录。
+    返回用户确认的目录路径；若用户取消关闭窗口则返回空字符串。"""
+    suggested = starrail_hub.default_suggested_root(APP_DIR)
+    if os.name != "nt":
+        return starrail_hub.save_bootstrap(suggested)
+    try:
+        import clr  # noqa: PLC0415
+        clr.AddReference("System.Windows.Forms")
+        clr.AddReference("System.Drawing")
+        import System.Windows.Forms as WinForms  # noqa: PLC0415
+        import System.Drawing as Drawing  # noqa: PLC0415
+        from System.Threading import Thread as NetThread, ThreadStart, ApartmentState  # noqa: PLC0415
+
+        chosen = [""]
+        err_box = [None]
+
+        def _run_sta_dialog():
+            try:
+                WinForms.Application.EnableVisualStyles()
+                form = WinForms.Form()
+                form.Text = "StarRailHub 首次启动引导 · 选择共享数据目录"
+                form.Size = Drawing.Size(560, 275)
+                form.StartPosition = WinForms.FormStartPosition.CenterScreen
+                form.FormBorderStyle = WinForms.FormBorderStyle.FixedDialog
+                form.MaximizeBox = False
+                form.MinimizeBox = False
+                form.BackColor = Drawing.Color.FromArgb(18, 22, 34)
+                form.ForeColor = Drawing.Color.FromArgb(236, 240, 250)
+
+                lbl_title = WinForms.Label()
+                lbl_title.Text = "✦ 选择 StarRailHub 共享数据与缓存目录"
+                lbl_title.Font = Drawing.Font("Microsoft YaHei UI", 12.0, Drawing.FontStyle.Bold)
+                lbl_title.ForeColor = Drawing.Color.FromArgb(240, 198, 116)
+                lbl_title.Location = Drawing.Point(24, 20)
+                lbl_title.Size = Drawing.Size(500, 28)
+                form.Controls.Add(lbl_title)
+
+                lbl_desc = WinForms.Label()
+                lbl_desc.Text = (
+                    "用于集中存放游戏数据、用户背包存档与界面缓存（建议选择非 C 盘目录）。\n"
+                    "之后安装的图鉴数据库、总工具箱等其他崩铁工具会自动读取此目录，无需重复设置。"
+                )
+                lbl_desc.Font = Drawing.Font("Microsoft YaHei UI", 9.0)
+                lbl_desc.ForeColor = Drawing.Color.FromArgb(165, 176, 198)
+                lbl_desc.Location = Drawing.Point(24, 54)
+                lbl_desc.Size = Drawing.Size(500, 44)
+                form.Controls.Add(lbl_desc)
+
+                txt = WinForms.TextBox()
+                txt.Text = suggested
+                txt.Font = Drawing.Font("Microsoft YaHei UI", 9.5)
+                txt.Location = Drawing.Point(24, 114)
+                txt.Size = Drawing.Size(404, 28)
+                txt.BackColor = Drawing.Color.FromArgb(28, 34, 50)
+                txt.ForeColor = Drawing.Color.FromArgb(240, 244, 255)
+                txt.BorderStyle = WinForms.BorderStyle.FixedSingle
+                form.Controls.Add(txt)
+
+                btn_browse = WinForms.Button()
+                btn_browse.Text = "浏览…"
+                btn_browse.Font = Drawing.Font("Microsoft YaHei UI", 9.0)
+                btn_browse.Location = Drawing.Point(436, 113)
+                btn_browse.Size = Drawing.Size(88, 28)
+                btn_browse.FlatStyle = WinForms.FlatStyle.Flat
+                btn_browse.BackColor = Drawing.Color.FromArgb(40, 48, 70)
+                btn_browse.ForeColor = Drawing.Color.FromArgb(230, 236, 248)
+
+                def _on_browse(sender, args):
+                    dlg = WinForms.FolderBrowserDialog()
+                    dlg.Description = "选择 StarRailHub 共享数据与缓存目录"
+                    dlg.ShowNewFolderButton = True
+                    cur_dir = txt.Text.strip()
+                    if cur_dir and os.path.isdir(cur_dir):
+                        dlg.SelectedPath = cur_dir
+                    if dlg.ShowDialog(form) == WinForms.DialogResult.OK and dlg.SelectedPath:
+                        txt.Text = dlg.SelectedPath
+
+                btn_browse.Click += _on_browse
+                form.Controls.Add(btn_browse)
+
+                lbl_note = WinForms.Label()
+                lbl_note.Text = "仅在 C 盘保留约 100 字节的门牌号配置 (bootstrap.json)，不占用系统盘空间。"
+                lbl_note.Font = Drawing.Font("Microsoft YaHei UI", 8.5)
+                lbl_note.ForeColor = Drawing.Color.FromArgb(130, 142, 166)
+                lbl_note.Location = Drawing.Point(24, 152)
+                lbl_note.Size = Drawing.Size(500, 24)
+                form.Controls.Add(lbl_note)
+
+                btn_ok = WinForms.Button()
+                btn_ok.Text = "确认并启动"
+                btn_ok.Font = Drawing.Font("Microsoft YaHei UI", 9.5, Drawing.FontStyle.Bold)
+                btn_ok.Location = Drawing.Point(392, 188)
+                btn_ok.Size = Drawing.Size(132, 34)
+                btn_ok.FlatStyle = WinForms.FlatStyle.Flat
+                btn_ok.BackColor = Drawing.Color.FromArgb(215, 168, 78)
+                btn_ok.ForeColor = Drawing.Color.FromArgb(20, 24, 34)
+
+                def _on_ok(sender, args):
+                    val = txt.Text.strip()
+                    if not val:
+                        WinForms.MessageBox.Show(form, "请先选择一个有效目录。", "提示")
+                        return
+                    try:
+                        chosen[0] = starrail_hub.save_bootstrap(val)
+                        form.DialogResult = WinForms.DialogResult.OK
+                        form.Close()
+                    except Exception as exc:
+                        WinForms.MessageBox.Show(form, f"无法创建目录：{exc}", "目录不可用")
+
+                btn_ok.Click += _on_ok
+                form.Controls.Add(btn_ok)
+                form.AcceptButton = btn_ok
+
+                form.ShowDialog()
+            except Exception as exc:
+                err_box[0] = exc
+
+        sta_thread = NetThread(ThreadStart(_run_sta_dialog))
+        sta_thread.SetApartmentState(ApartmentState.STA)
+        sta_thread.Start()
+        sta_thread.Join()
+        if err_box[0] is not None:
+            raise err_box[0]
+        return chosen[0]
+    except Exception:
+        return starrail_hub.save_bootstrap(suggested)
+
+
+def find_data_web_dir(cli_dir: str = "", hub_root: str = "") -> str:
+    """按优先级定位数据库 web 数据目录（含 data.js / srdata.js / assets/）。"""
     candidates = []
     if cli_dir:
         candidates.append(cli_dir)
@@ -127,6 +333,9 @@ def find_data_web_dir(cli_dir: str = "") -> str:
     if env_dir:
         candidates.append(env_dir)
         candidates.append(os.path.join(env_dir, "web"))
+    if hub_root:
+        candidates.append(starrail_hub.data_dir(hub_root))
+        candidates.append(os.path.join(hub_root, "apps", "StarRail-MagicData", "web"))
 
     p1 = os.path.dirname(APP_DIR)
     p2 = os.path.dirname(p1)
@@ -182,17 +391,27 @@ def _find_ui_dir(data_web_dir: str) -> str:
     return APP_DIR
 
 
-def _profile_dir() -> str:
-    """将计算器 WebView2 缓存放在共享应用数据目录，避免污染 MagicData/data/。"""
+def _profile_dir(hub_root: str = "") -> str:
+    """将计算器 WebView2 缓存放在共享目录 <dataRoot>/cache/calc/，避免污染 C 盘。"""
+    if hub_root:
+        return starrail_hub.cache_dir(APP_ID, hub_root)
     local_app = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
     return os.path.join(local_app, "StarRailHub", "calc", "webview_profile")
 
 
-def _inventory_path(data_web_dir: str) -> str:
-    parent = os.path.dirname(data_web_dir) if os.path.basename(data_web_dir).lower() == "web" else data_web_dir
-    d = os.path.join(parent, "data")
-    if os.path.isdir(d):
-        return os.path.join(d, "inventory.json")
+def _inventory_path(data_web_dir: str, hub_root: str = "") -> str:
+    legacy = ""
+    if data_web_dir:
+        parent = os.path.dirname(data_web_dir) if os.path.basename(data_web_dir).lower() == "web" else data_web_dir
+        d = os.path.join(parent, "data")
+        if os.path.isdir(d):
+            legacy = os.path.join(d, "inventory.json")
+    if hub_root:
+        if legacy:
+            starrail_hub.migrate_legacy_inventory(legacy, hub_root)
+        return starrail_hub.inventory_path(hub_root)
+    if legacy:
+        return legacy
     return os.path.join(APP_DIR, "inventory.json")
 
 
@@ -260,8 +479,18 @@ def _clear_runtime_info():
         pass
 
 
-def _try_push_existing(port: int, payload: dict) -> bool:
-    live_port = _read_live_runtime_port()
+def _try_push_existing(port: int, payload: dict, hub_root: str = "") -> bool:
+    live_port = None
+    svc = starrail_hub.get_live_service(APP_ID, hub_root)
+    if svc and svc.get("url"):
+        try:
+            u = urllib.parse.urlparse(svc["url"])
+            if u.port:
+                live_port = int(u.port)
+        except Exception:
+            pass
+    if not live_port:
+        live_port = _read_live_runtime_port()
     has_win = _has_existing_window(WINDOW_TITLE)
     # 冷启动快速路径：既无已打开窗口也无存活实例 PID，直接跳过 5 端口超时探测（省去 ~4s）
     if os.name == "nt" and not has_win and not live_port:
@@ -345,9 +574,11 @@ def _find_python_with_webview():
     return None
 
 
-def _start_local_server(port: int, ui_dir: str, data_web_dir: str, inv_path: str, win_ref: list):
+def _start_local_server(port: int, ui_dir: str, data_web_dir: str, inv_path: str, win_ref: list,
+                        hub_root: str = "", magicdata_url: str = ""):
     inv_lock = threading.Lock()
     inv_rev = [0]
+    shared_data_dir = starrail_hub.data_dir(hub_root) if hub_root else ""
 
     def _load_inv():
         if not os.path.isfile(inv_path):
@@ -402,9 +633,7 @@ def _start_local_server(port: int, ui_dir: str, data_web_dir: str, inv_path: str
                 "stamina": stam,
                 "rev": rev,
             }
-            os.makedirs(os.path.dirname(inv_path), exist_ok=True)
-            with open(inv_path, "w", encoding="utf-8") as f:
-                json.dump(record, f, ensure_ascii=False, indent=2)
+            starrail_hub.atomic_write_json(inv_path, record)
             return {"ok": True, "count": len(items_map), "hasStamina": bool(stam), "rev": rev}, None
 
     def _clear_inv():
@@ -467,7 +696,8 @@ def _start_local_server(port: int, ui_dir: str, data_web_dir: str, inv_path: str
                 return self._json(200, {
                     "ok": True,
                     "server": "calc_app.py",
-                    "version": "1.2.1",
+                    "version": APP_VERSION,
+                    "dataRoot": hub_root,
                     "inventoryRev": inv.get("rev", 0),
                     "inventoryCount": inv.get("count", 0),
                 })
@@ -483,7 +713,21 @@ def _start_local_server(port: int, ui_dir: str, data_web_dir: str, inv_path: str
             if rel.lower() in calc_own_files:
                 full = _safe_file(ui_dir, rel)
             else:
-                full = _safe_file(ui_dir, rel) or _safe_file(data_web_dir, rel)
+                full = (
+                    _safe_file(ui_dir, rel)
+                    or (data_web_dir and _safe_file(data_web_dir, rel))
+                    or (shared_data_dir and _safe_file(shared_data_dir, rel))
+                )
+            if not full and rel.lower() not in calc_own_files and magicdata_url:
+                try:
+                    remote = f"{magicdata_url}/{urllib.parse.quote(rel, safe='/')}"
+                    with urllib.request.urlopen(remote, timeout=2.5) as resp:
+                        raw = resp.read()
+                        ctype = resp.headers.get("Content-Type") or MIME.get(os.path.splitext(rel)[1].lower(), "application/octet-stream")
+                        ext = os.path.splitext(rel)[1].lower()
+                        return self._send(200, raw, ctype, no_store=ext in (".html", ".js", ".css", ".json"))
+                except Exception:
+                    pass
             if not full:
                 return self._send(404, "not found", "text/plain; charset=utf-8")
             ext = os.path.splitext(full)[1].lower()
@@ -541,19 +785,38 @@ def main(argv=None) -> int:
     ap.add_argument("--smoke-test", action="store_true", help="启动验证后自动退出")
     args = ap.parse_args(argv)
 
+    _ensure_dotnet_remote_sources_config()
+    _ensure_pythonnet_ascii_path()
+
+    hub_root = starrail_hub.get_data_root()
     push_payload = {k: v for k, v in (("char", args.char), ("lc", args.lc), ("relic", args.relic)) if v}
     if not args.smoke_test:
-        if _try_push_existing(args.port, push_payload):
+        if _try_push_existing(args.port, push_payload, hub_root):
             return 0
         if not push_payload and _focus_existing_window(WINDOW_TITLE):
             return 0
 
-    data_web_dir = find_data_web_dir(args.data_dir)
-    if not data_web_dir:
+    # 首次启动引导：若尚未配置 StarRailHub 共享数据目录，先弹出原生引导窗让用户选择（烟雾测试跳过）
+    if not args.smoke_test and starrail_hub.needs_bootstrap():
+        picked_root = _prompt_first_run_data_root()
+        if not picked_root:
+            return 0
+        hub_root = picked_root
+    elif hub_root:
+        try:
+            starrail_hub.ensure_layout(hub_root)
+        except Exception:
+            pass
+
+    live_md = starrail_hub.get_live_service("magicdata", hub_root)
+    magicdata_url = str(live_md.get("url") or "").rstrip("/") if live_md else ""
+    data_web_dir = find_data_web_dir(args.data_dir, hub_root)
+    if not data_web_dir and not magicdata_url:
+        _log_event(hub_root, "ERROR", "未检测到数据底库且无运行中的 MagicData 服务")
         _notify_error(
             "未检测到数据底库",
             "StarRail-Calc 需要依赖 StarRail-MagicData 的游戏数据（data.js / srdata.js）。\n"
-            "请先安装 StarRail-MagicData，或通过环境变量 STARRAIL_DATA_DIR 指定数据目录。",
+            "请先安装或启动 StarRail-MagicData，或通过环境变量 STARRAIL_DATA_DIR 指定数据目录。",
         )
         return 1
 
@@ -577,16 +840,22 @@ def main(argv=None) -> int:
         return 1
 
     ui_dir = _find_ui_dir(data_web_dir)
-    inv_path = _inventory_path(data_web_dir)
+    inv_path = _inventory_path(data_web_dir, hub_root)
     win_ref = [None]
-    httpd, port = _start_local_server(args.port, ui_dir, data_web_dir, inv_path, win_ref)
+    httpd, port = _start_local_server(
+        args.port, ui_dir, data_web_dir, inv_path, win_ref,
+        hub_root=hub_root, magicdata_url=magicdata_url,
+    )
     if httpd is None:
+        _log_event(hub_root, "ERROR", f"端口 {args.port}-{args.port + 9} 均被占用")
         _notify_error("端口被占用", f"端口 {args.port}-{args.port + 9} 均被占用。")
         return 1
 
     t = threading.Thread(target=httpd.serve_forever, name="sr-calc-http", daemon=True)
     t.start()
     _write_runtime_info(port)
+    starrail_hub.register_service(APP_ID, f"http://127.0.0.1:{port}", version=APP_VERSION, root=hub_root)
+    _log_event(hub_root, "INFO", f"started v{APP_VERSION} on 127.0.0.1:{port} (data={data_web_dir or magicdata_url})")
 
     qs = urllib.parse.urlencode({"desktop": "1", **push_payload})
     url = f"http://127.0.0.1:{port}/index.html?{qs}"
@@ -650,7 +919,7 @@ def main(argv=None) -> int:
             except Exception:
                 pass
 
-    profile_dir = _profile_dir()
+    profile_dir = _profile_dir(hub_root)
     os.makedirs(profile_dir, exist_ok=True)
     start_kw = {
         "gui": "edgechromium" if os.name == "nt" else None,
@@ -658,8 +927,8 @@ def main(argv=None) -> int:
         "private_mode": False,
         "storage_path": profile_dir,
     }
-    icon_cand = os.path.join(data_web_dir, "assets", "app.ico")
-    if os.path.isfile(icon_cand):
+    icon_cand = os.path.join(data_web_dir, "assets", "app.ico") if data_web_dir else ""
+    if icon_cand and os.path.isfile(icon_cand):
         start_kw["icon"] = icon_cand
 
     try:
@@ -668,7 +937,9 @@ def main(argv=None) -> int:
         else:
             webview.start(**start_kw)
     finally:
+        starrail_hub.unregister_service(APP_ID, root=hub_root)
         _clear_runtime_info()
+        _log_event(hub_root, "INFO", "stopped")
         try:
             httpd.shutdown()
             httpd.server_close()
