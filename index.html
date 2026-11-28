@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>养成计算器 - StarRail-Calc</title>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="calc.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand pywebview-drag-region">
+    <span class="logo">✦</span>
+    <div>
+      <h1>StarRail-Calc <span class="badge" id="calc-mod-ver">v1.1.0</span></h1>
+    </div>
+  </div>
+  <div class="topbar-drag pywebview-drag-region" aria-hidden="true"></div>
+  <div class="win-controls" id="win-controls" hidden>
+    <button type="button" class="win-btn" id="win-min" title="最小化" aria-label="最小化">&#x2212;</button>
+    <button type="button" class="win-btn" id="win-max" title="最大化 / 还原" aria-label="最大化或还原">&#x25A1;</button>
+    <button type="button" class="win-btn win-close" id="win-close" title="关闭" aria-label="关闭">&#x2715;</button>
+  </div>
+</header>
+
+<main id="app">
+  <section id="calc">
+    <div id="calc-placeholder" class="mod-placeholder" hidden></div>
+
+    <div id="calc-workspace">
+      <div class="calc-head calc-head-row">
+        <div>
+          <h2>养成计算器</h2>
+          <p class="hint">独立运行 · 共享本机 StarRail-MagicData 数据底库 · 联动 StarRailOCR 实时核算缺口与刷取计划</p>
+        </div>
+      </div>
+
+      <div id="calc-ocr-host"></div>
+
+      <div class="calc-compat" hidden aria-hidden="true">
+        <input id="calc-char" list="char-list" autocomplete="off">
+        <input id="calc-cone" list="cone-list" autocomplete="off">
+        <input id="calc-from" type="number" min="1" max="80" step="1" value="1">
+        <input id="calc-from-range" type="range" min="1" max="80" step="1" value="1">
+        <input id="calc-to" type="number" min="1" max="80" step="1" value="80">
+        <input id="calc-to-range" type="range" min="1" max="80" step="1" value="80">
+      </div>
+
+      <div class="calc-slots" id="calc-slots"></div>
+      <p class="calc-warn hint" id="calc-warn"></p>
+
+      <div id="calc-trace-box" hidden></div>
+
+      <div id="calc-out"></div>
+    </div>
+  </section>
+
+  <div class="lc-modal calc-picker-modal" id="calc-picker" hidden role="dialog" aria-modal="true" aria-label="选择养成对象"></div>
+</main>
+
+<datalist id="char-list"></datalist>
+<datalist id="cone-list"></datalist>
+
+<script src="data.js"></script>
+<script src="srdata.js"></script>
+<script src="trace.js"></script>
+<script src="calc.js"></script>
+<script>
+(() => {
+  const D = window.SR_DATA;
+  const $ = (s, r = document) => r.querySelector(s);
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+  const fmt = n => Number(n || 0).toLocaleString('en-US');
+  const star = n => '★'.repeat(n || 0);
+
+  // 独立桌面窗口控制（?desktop=1）
+  const isDesktop = new URLSearchParams(location.search).get('desktop') === '1';
+  if (isDesktop) {
+    document.body.classList.add('desktop-frameless');
+    const ctrls = $('#win-controls');
+    if (ctrls) ctrls.hidden = false;
+    const bMin = $('#win-min'), bMax = $('#win-max'), bCls = $('#win-close');
+    const toggleMax = async () => {
+      if (!window.pywebview || !window.pywebview.api) return;
+      const isMax = await window.pywebview.api.toggle_maximize();
+      if (bMax) bMax.innerHTML = isMax ? '&#x2750;' : '&#x25A1;';
+    };
+    if (bMin) bMin.onclick = () => window.pywebview && window.pywebview.api && window.pywebview.api.minimize();
+    if (bMax) bMax.onclick = toggleMax;
+    if (bCls) bCls.onclick = () => window.pywebview && window.pywebview.api && window.pywebview.api.close();
+    const dragBar = $('.topbar-drag');
+    if (dragBar) dragBar.ondblclick = toggleMax;
+  }
+
+  if (!D) {
+    const ws = $('#calc-workspace'), ph = $('#calc-placeholder');
+    if (ws) ws.hidden = true;
+    if (ph) {
+      ph.hidden = false;
+      ph.innerHTML = '<div class="mod-card"><h2>未检测到数据底库</h2><p class="mod-desc">StarRail-Calc 需要读取 StarRail-MagicData 的游戏数据（data.js / data.json / 图标）。请确保本机已安装 StarRail-MagicData 或设置了 STARRAIL_DATA_DIR。</p></div>';
+    }
+    return;
+  }
+
+  const ICON = D.meta.iconBase;
+  const items = D.items || {};
+  const chars = D.characters || [];
+  const cones = D.lightCones || [];
+  const relics = D.relics || [];
+  const CURVES = D.curves;
+  const MAXLV = D.meta.maxLevel || 80;
+  const iconUrl = rel => rel ? (ICON + rel) : '';
+  window.SRIcons = {
+    credit: ICON + 'icon/item/2.png',
+    relicCrystal: ICON + 'icon/item/233.png',
+    relicFragment: ICON + 'icon/item/232.png',
+  };
+  const matChip = (id, n) => {
+    const it = items[id] || { name: id, rarity: 1, sources: [] };
+    const src = (it.sources || [])[0];
+    return `<span class="mchip r${it.rarity}" title="${esc(src ? src.text : '')}">
+      <img src="${iconUrl(it.icon)}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">
+      <span>${esc(it.name)}</span><b>×${fmt(n)}</b></span>`;
+  };
+  $('#char-list').innerHTML = chars.map(c => `<option value="${esc(c.name)}">${star(c.rarity)} ${esc(c.path)}</option>`).join('');
+  $('#cone-list').innerHTML = cones.map(c => `<option value="${esc(c.name)}">${star(c.rarity)}</option>`).join('');
+
+  if (typeof window.SRCalcView === 'undefined' || !window.SRCalcView.create) return;
+  const ctrl = window.SRCalcView.create({ D, chars, cones, items, relics, CURVES, MAXLV, $, fmt, esc, star, iconUrl, matChip });
+
+  const applyPush = (p) => {
+    if (!p) return;
+    if (p.char) ctrl.prefillChar(String(p.char));
+    if (p.lc) ctrl.prefillLightCone(String(p.lc));
+    if (p.relic) ctrl.prefillRelic(String(p.relic));
+    ctrl.render();
+  };
+  window.__SR_CALC_PUSH__ = applyPush;
+
+  const qs = new URLSearchParams(location.search);
+  if (qs.get('char') || qs.get('lc') || qs.get('relic')) {
+    applyPush({ char: qs.get('char'), lc: qs.get('lc'), relic: qs.get('relic') });
+  } else {
+    ctrl.render();
+  }
+})();
+</script>
+</body>
+</html>

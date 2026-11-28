@@ -1,18 +1,14 @@
 # StarRail-Calc
 
-崩坏：星穹铁道独立养成计算器模块（`StarRail MagicData` / 未来 `StarRail-Toolbox` 生态的官方扩展模块）。
+崩坏：星穹铁道独立养成计算器桌面程序（`StarRail-MagicData` / `StarRail-Toolbox` 生态的独立扩展模块）。
 
-> 本模块不可脱离数据底库独立运行，通过 `module.json` 声明依赖 `core-data`，安装至宿主 `modules/calc/` 后由宿主自动检测并热加载。
+> **独立程序入口，共享数据底库**：可直接双击 `StarRail-Calc.exe` 或运行 `python calc_app.py` 单独启动，无需先打开数据库前端；底层游戏数据与图标自动共享本机 `StarRail-MagicData`（或 `STARRAIL_DATA_DIR` / `%LOCALAPPDATA%\StarRailHub\data\`）。
 
-## 核心能力
-- **全要素养成核算**：角色 / 光锥等级晋阶、嵌入式行迹树自定义勾选、5★ 遗器配装与强化经验。
-- **StarRailOCR 实时联动**：
-  - 顶置 OCR 背包与体力总控台（支持 `POST /api/inventory` 实时推送与离线 JSON 导入）
-  - 体力按项勾选抵扣（默认仅抵扣当前开拓力，后备开拓力与燃料单独勾选）
-  - 缺口导向仪表盘（信用点余额对比、净需开拓力与预计刷齐日期、整体备齐率、周本进度）
-  - 「背包库存」核对标签页（按分类查看、筛选本次养成相关材料、单条数量微调）
-  - 刷取计划 3:1 合成/经验书原始库存拆解、OCR/手动来源标记与只看缺口开关
+## 核心特性
+- **独立窄窗口**：默认 `940×760` 屏幕居中，带完整最小化 / 放大还原 / 关闭控制栏与拖拽顶栏。
+- **与数据库双向联动**：从 `StarRail-MagicData` 点击「养成计算器 ↗」或角色/光锥/遗器上的「+ 加入计算器」，自动拉起本程序或通过 `POST /api/push` 无刷新传送目标。
+- **StarRailOCR 实时联动**：共享本机 `inventory.json` 并支持 `POST /api/inventory` 推送，内置顶置 OCR 体力控制台、缺口导向仪表盘、背包库存核对 Tab 与刷取计划增强。
 
-## 安装方式
-1. 在 `StarRail MagicData` 中点击顶栏「养成计算器」占位入口 → 点击 **「下载并安装模块」**（自动拉取最新 Release 并热加载，无需重启）。
-2. 或手动下载 Release 中的 `StarRail-Calc-<version>.zip`，在占位卡片中点击 **「导入本地模块包 (.zip)」**，或直接解压到 `modules/calc/`。
+## 安装与启动
+1. 在 `StarRail-MagicData` 的 **「模块」** 中心一键下载安装。
+2. 单独启动：双击 `StarRail-Calc.exe`，或运行 `python modules/calc/calc_app.py`。

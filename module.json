@@ -1,10 +1,13 @@
 {
   "id": "calc",
   "name": "养成计算器",
-  "version": "1.0.0",
-  "description": "独立养成规划工作台：角色/光锥/行迹/遗器材料核算、刷取路线、背包库存核对与 StarRailOCR 体力实时联动。",
+  "version": "1.1.0",
+  "description": "独立养成规划桌面程序：可单独双击启动，共享本机 StarRail-MagicData 数据底库，支持从数据库传送角色/光锥/遗器与 StarRailOCR 背包体力实时联动。",
   "repo": "MingShengZouZu/StarRail-Calc",
-  "type": "web-module",
+  "type": "standalone-app",
+  "launcher": "calc_app.py",
+  "exe": "StarRail-Calc.exe",
+  "port": 8732,
   "requires": [
     "core-data"
   ],
@@ -13,6 +16,7 @@
     "stamina.scan"
   ],
   "entry": {
+    "html": "index.html",
     "css": [
       "calc.css"
     ],
