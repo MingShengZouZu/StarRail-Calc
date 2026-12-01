@@ -18,12 +18,19 @@
     const calcSlots = $('#calc-slots');
     const calcTraceBox = $('#calc-trace-box');
     const calcPicker = $('#calc-picker');
+    const calcSettings = $('#calc-settings');
+    const calcToast = $('#calc-toast');
+    const btnCalcInfo = $('#btn-calc-info');
+    const calcInfoPopover = $('#calc-info-popover');
+    const calcInfoAnchor = $('#calc-info-anchor');
+    const btnCalcSettings = $('#btn-calc-settings');
 
     const P_PLAN = 'sr.planOwned';
     const P_RATES = 'sr.rates';
     const P_CALC = 'sr.calcState';
     const P_OCR = 'sr.ocrInventory';
     const P_STAM_OPTS = 'sr.staminaOpts';
+    const P_UI_OPTS = 'sr.uiOpts';
 
     const state = {
       lcFrom: 1,
@@ -47,10 +54,15 @@
       picker: null, // { kind, slot, q, rarity, element, path, samePathOnly }
       ocr: null, // { exists, source, updatedAt, count, items, stamina, rev }
       staminaOpts: { usePower: true, useReserved: false, useFuel: false },
+      showMainStamPills: true,
       ocrPolling: false,
       ocrSyncedOnce: false,
       ocrPulse: false,
       ocrToast: '',
+      ocrBarSig: '',
+      serverStatus: null,
+      settingsOpen: false,
+      infoPinned: false,
       hideDone: false,
       invQuery: '',
       invOnlyUsed: false,
@@ -84,13 +96,14 @@
     } catch (e) { /* ignore */ }
 
     /* ---------- StarRailOCR 背包库存与体力同步 ---------- */
+    const OCR_CORE_KEYS = new Set(['ok', 'exists', 'schema', 'source', 'updatedAt', 'receivedAt', 'count', 'items', 'stamina', 'rev', 'extraKeys', 'extras']);
     function emptyOcr() {
-      return { exists: false, source: '', updatedAt: '', count: 0, items: {}, stamina: null, rev: 0 };
+      return { exists: false, source: '', updatedAt: '', count: 0, items: {}, stamina: null, extras: {}, rev: 0 };
     }
     function normalizeOcrPayload(raw, prev) {
       if (!raw || typeof raw !== 'object') return emptyOcr();
       const base = prev && prev.exists ? prev : emptyOcr();
-      // 支持整包 inventory+stamina，也兼容单独导入 stamina.json
+      // 支持整包 inventory+stamina，也兼容单独导入 stamina.json 与未来扩展字段
       const isStaminaOnly = raw.schema === 'starrail-magicdata-stamina-v1' && !raw.items && ('power' in raw || 'fuel' in raw);
       const rawItems = isStaminaOnly ? base.items : (raw.items && typeof raw.items === 'object' ? raw.items : base.items);
       const cleanItems = {};
@@ -110,6 +123,7 @@
           ? Math.max(0, Number(rawStam.totalAvailablePower))
           : (power + reservedPower + fuel * fuelPowerValue);
         stamina = {
+          ...rawStam,
           schema: rawStam.schema || 'starrail-magicdata-stamina-v1',
           source: rawStam.source || raw.source || base.source || 'StarRailOCR',
           updatedAt: rawStam.updatedAt || raw.updatedAt || '',
@@ -117,8 +131,16 @@
           stellarJade: Math.max(0, Number(rawStam.stellarJade) || 0),
         };
       }
+      const extras = { ...(base.extras || {}) };
+      if (raw.extras && typeof raw.extras === 'object') Object.assign(extras, raw.extras);
+      if (!isStaminaOnly) {
+        for (const [k, v] of Object.entries(raw)) {
+          if (!OCR_CORE_KEYS.has(k) && v !== undefined) extras[k] = v;
+        }
+      }
       const count = Object.keys(cleanItems).length;
-      const exists = raw.exists === false ? false : (count > 0 || !!stamina);
+      const hasExtras = Object.keys(extras).length > 0;
+      const exists = raw.exists === false ? false : (count > 0 || !!stamina || hasExtras);
       return {
         exists,
         source: raw.source || (stamina && stamina.source) || base.source || 'StarRailOCR',
@@ -126,6 +148,7 @@
         count,
         items: cleanItems,
         stamina,
+        extras,
         rev: Number(raw.rev) || (base.rev || 0),
       };
     }
@@ -139,6 +162,42 @@
           useFuel: !!savedOpts.useFuel,
         };
       }
+      const savedUi = readJSON(P_UI_OPTS, null);
+      if (savedUi && typeof savedUi === 'object' && typeof savedUi.showMainStamPills === 'boolean') {
+        state.showMainStamPills = savedUi.showMainStamPills;
+      }
+    }
+
+    let toastTimer = null;
+    function showToast(msg, kind = 'info') {
+      if (!calcToast || !msg) return;
+      calcToast.textContent = msg;
+      calcToast.className = `calc-toast is-show is-${kind}`;
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => {
+        calcToast.classList.remove('is-show');
+      }, 2600);
+    }
+
+    function ocrBarSignature() {
+      const ocr = state.ocr || emptyOcr();
+      const st = ocr.stamina;
+      const o = state.staminaOpts || {};
+      return JSON.stringify([
+        ocr.exists, ocr.rev, ocr.count,
+        !!state.showMainStamPills,
+        st ? [st.power, st.powerMax, st.reservedPower, st.fuel, st.fuelPowerValue] : null,
+        !!o.usePower, !!o.useReserved, !!o.useFuel,
+      ]);
+    }
+
+    function syncOcrBarHost(force) {
+      if (!calcOcrHost) return;
+      const sig = ocrBarSignature();
+      if (!force && state.ocrBarSig === sig && calcOcrHost.firstElementChild) return;
+      state.ocrBarSig = sig;
+      calcOcrHost.innerHTML = renderOcrBar(state.lastTotals);
+      bindOcrConsole(calcOcrHost);
     }
 
     function applyInventory(payload, opts = {}) {
@@ -149,38 +208,50 @@
       if (opts.resetManual !== false) {
         try { localStorage.removeItem(P_PLAN); } catch (e) { /* ignore */ }
       }
-      if (opts.rerender !== false && !calcView.hidden) renderResultsOnly();
+      if (opts.rerender !== false && !calcView.hidden) {
+        syncOcrBarHost(true);
+        renderResultsOnly();
+      }
+      if (state.settingsOpen) renderSettingsModal();
       return next;
     }
 
     async function fetchServerInventory(silent) {
-      if (typeof fetch !== 'function' || !/^https?:$/i.test(location.protocol || '')) return false;
+      if (typeof fetch !== 'function' || !/^https?:$/i.test(location.protocol || '')) {
+        return { ok: false, exists: false, changed: false, count: 0 };
+      }
       try {
         const r = await fetch('/api/inventory', { cache: 'no-store' });
-        if (!r.ok) return false;
+        if (!r.ok) return { ok: false, exists: false, changed: false, count: 0 };
         const data = await r.json();
-        if (!data || !data.ok) return false;
+        if (!data || !data.ok) return { ok: false, exists: false, changed: false, count: 0 };
         if (data.exists) {
-          const changed = data.rev !== state.ocr.rev || !state.ocr.exists;
-          if (changed && state.ocr.rev > 0) {
-            state.ocrPulse = true;
-            state.ocrToast = `已接收最新数据（${data.count || 0} 项）`;
-            setTimeout(() => {
-              state.ocrPulse = false;
-              state.ocrToast = '';
-              const el = document.getElementById('ocr-bar');
-              if (el) el.classList.remove('is-pulse');
-              const tEl = document.getElementById('ocr-toast');
-              if (tEl) tEl.remove();
-            }, 3200);
+          const prevExists = !!(state.ocr && state.ocr.exists);
+          const prevRev = (state.ocr && state.ocr.rev) || 0;
+          const changed = data.rev !== prevRev || !prevExists;
+          if (changed) {
+            if (prevRev > 0) {
+              state.ocrPulse = true;
+              setTimeout(() => {
+                state.ocrPulse = false;
+                const el = document.getElementById('ocr-bar');
+                if (el) el.classList.remove('is-pulse');
+              }, 2200);
+            }
+            applyInventory(data, { resetManual: true, rerender: true });
+            if (silent && prevRev > 0) {
+              showToast(`✦ 已自动同步最新数据（${data.count || 0} 项材料）`, 'ok');
+            }
           }
-          applyInventory(data, { resetManual: changed, rerender: changed || !silent });
-        } else if (state.ocr.exists && data.rev > state.ocr.rev) {
+          return { ok: true, exists: true, changed, count: data.count || 0 };
+        }
+        const hadOld = !!(state.ocr && state.ocr.exists && data.rev > state.ocr.rev);
+        if (hadOld) {
           applyInventory(emptyOcr(), { resetManual: true, rerender: true });
         }
-        return true;
+        return { ok: true, exists: false, changed: hadOld, count: 0 };
       } catch (e) {
-        return false;
+        return { ok: false, exists: false, changed: false, count: 0 };
       }
     }
 
@@ -191,6 +262,7 @@
           await fetch('/api/inventory', { method: 'DELETE', headers: { 'X-SR-Request': '1' } });
         } catch (e) { /* ignore */ }
       }
+      showToast('已清空背包与体力同步数据', 'info');
     }
 
     function staminaCreditInfo(needStamina) {
@@ -228,106 +300,320 @@
       }
     }
 
-    function renderOcrBar(t) {
+    function renderInfoNoteHtml() {
+      return `
+        <div class="info-pop-title">计算口径与说明</div>
+        <ul class="info-pop-list">
+          <li><b>经验曲线</b>：角色 1→80 = 5,800,000（290 本漫游指南）；光锥按星级分别校准（5★ 995,700 / 4★ 663,800 / 3★ 398,280），段内平滑插值 ±2%。</li>
+          <li><b>信用点</b>：升级信用点 = 经验 × ${CURVES.character.creditsRate}（角色）/ × ${CURVES.lightcone.creditsRate}（光锥）；晋阶与行迹按游戏数据表精确累加。</li>
+          <li><b>遗器与周本</b>：5★ 遗器 +0→+15 每件需 76,000 经验与 76,000 信用点（不估算遗器刷取体力）；命运的足迹不计入周本次数。</li>
+        </ul>`;
+    }
+
+    function renderOcrBar() {
       const ocr = state.ocr || emptyOcr();
       const st = ocr.stamina;
       const o = state.staminaOpts || { usePower: true, useReserved: false, useFuel: false };
-      const needStam = t ? (t.stamina || 0) : 0;
-      const sc = staminaCreditInfo(needStam);
-      const statusHtml = ocr.exists
-        ? `<span class="ocr-dot" aria-hidden="true"></span>
-           <span class="ocr-c-badge on">✦ ${esc(ocr.source || 'StarRailOCR')} 已同步</span>
-           <span class="ocr-c-meta">${ocr.count ? `${ocr.count} 种材料` : ''}${ocr.updatedAt ? ` · ${esc(fmtSyncTime(ocr.updatedAt))}` : ''}</span>
-           ${state.ocrToast ? `<span class="ocr-c-toast" id="ocr-toast">${esc(state.ocrToast)}</span>` : ''}`
-        : `<span class="ocr-dot" aria-hidden="true"></span>
-           <span class="ocr-c-badge">背包未同步</span>
-           <span class="ocr-c-meta">监听本机 <code>POST /api/inventory</code>，可直接用 StarRailOCR 实时回填或导入本地 JSON</span>`;
+      const isEmbedded = document.documentElement.classList.contains('sr-embedded');
 
-      let resHtml = '';
-      let compactStamHtml = '';
-      if (st) {
-        const pPct = Math.min(100, Math.round((st.power / Math.max(1, st.powerMax)) * 100));
+      let pillsHtml = '';
+      if (st && state.showMainStamPills) {
         const isFull = st.power >= st.powerMax;
-        const fuelPower = st.fuel * (st.fuelPowerValue || 60);
-        const covPct = needStam > 0 ? Math.min(100, Math.round((sc.deduct / needStam) * 100)) : (sc.deduct > 0 ? 100 : 0);
-        if (state.ocrCollapsed) {
-          compactStamHtml = `<span class="ocr-c-compact">开拓力 <b>${fmt(st.power)}/${fmt(st.powerMax)}</b>${needStam > 0 ? ` · 覆盖 <b>${covPct}%</b>` : ''}</span>`;
-        } else {
-          resHtml = `
-            <div class="ocr-res-grid">
-              <div class="ocr-res-card is-toggleable ${o.usePower ? 'is-checked' : ''} ${isFull ? 'is-full' : ''}" data-stam-card="usePower">
-                <div class="ocr-res-top">
-                  <label><input type="checkbox" data-stam-opt="usePower" ${o.usePower ? 'checked' : ''}> 开拓力</label>
-                  ${isFull ? '<span class="ocr-full-tag">已满</span>' : `<span>${pPct}%</span>`}
-                </div>
-                <div class="ocr-res-val">${fmt(st.power)}<small>/ ${fmt(st.powerMax)}</small></div>
-                <div class="ocr-prog ${isFull ? 'is-full' : ''}"><i style="width:${pPct}%"></i></div>
-              </div>
-              <div class="ocr-res-card is-toggleable ${o.useReserved ? 'is-checked' : ''}" data-stam-card="useReserved">
-                <div class="ocr-res-top">
-                  <label><input type="checkbox" data-stam-opt="useReserved" ${o.useReserved ? 'checked' : ''}> 后备开拓力</label>
-                  <span>上限 2,400</span>
-                </div>
-                <div class="ocr-res-val">${fmt(st.reservedPower)}</div>
-                <div class="ocr-prog"><i style="width:${Math.min(100, Math.round((st.reservedPower / 2400) * 100))}%"></i></div>
-              </div>
-              <div class="ocr-res-card is-toggleable ${o.useFuel ? 'is-checked' : ''}" data-stam-card="useFuel">
-                <div class="ocr-res-top">
-                  <label><input type="checkbox" data-stam-opt="useFuel" ${o.useFuel ? 'checked' : ''}> 燃料</label>
-                  <span>+${st.fuelPowerValue || 60}/个</span>
-                </div>
-                <div class="ocr-res-val">${fmt(st.fuel)}<small>= ${fmt(fuelPower)} 体力</small></div>
-              </div>
-              <div class="ocr-res-card">
-                <div class="ocr-res-top">
-                  <span>星琼 · 总可用</span>
-                  <span>合计 ${fmt(st.totalAvailablePower)}</span>
-                </div>
-                <div class="ocr-res-val jade">${fmt(st.stellarJade || 0)}<small>星琼</small></div>
-              </div>
-            </div>
-            ${needStam > 0 ? `
-              <div class="ocr-cover">
-                <div class="ocr-cover-head">
-                  <span>已勾选抵扣 <b>${fmt(sc.deduct)}</b> / 本次需刷 <b>${fmt(needStam)}</b> 开拓力</span>
-                  ${sc.netStamina <= 0
-                    ? '<span class="ok">✓ 现有体力已足够刷齐</span>'
-                    : `<span>覆盖 <b>${covPct}%</b> · 还差 <b>${fmt(sc.netStamina)}</b>（约 ${sc.netDays} 天${fmtEtaDate(sc.netDays) ? ` · 预计 ${fmtEtaDate(sc.netDays)}` : ''}）</span>`}
-                </div>
-                <div class="ocr-prog ${sc.netStamina <= 0 ? 'is-ok' : ''}"><i style="width:${covPct}%"></i></div>
-              </div>` : ''}`;
-        }
+        pillsHtml = `
+          <div class="ocr-pills" role="group" aria-label="开拓力抵扣选项">
+            <label class="ocr-pill ${o.usePower ? 'is-checked' : ''} ${isFull ? 'is-full' : ''}" title="勾选后用当前开拓力抵扣预计刷取体力">
+              <input type="checkbox" data-stam-opt="usePower" ${o.usePower ? 'checked' : ''}>
+              <span class="pill-k">开拓力</span>
+              <span class="pill-v">${fmt(st.power)}<small>/${fmt(st.powerMax)}</small></span>
+            </label>
+            <label class="ocr-pill ${o.useReserved ? 'is-checked' : ''}" title="勾选后计入后备开拓力（上限 2,400）">
+              <input type="checkbox" data-stam-opt="useReserved" ${o.useReserved ? 'checked' : ''}>
+              <span class="pill-k">后备</span>
+              <span class="pill-v">${fmt(st.reservedPower)}</span>
+            </label>
+            <label class="ocr-pill ${o.useFuel ? 'is-checked' : ''}" title="勾选后计入燃料（+${st.fuelPowerValue || 60} 体力/个）">
+              <input type="checkbox" data-stam-opt="useFuel" ${o.useFuel ? 'checked' : ''}>
+              <span class="pill-k">燃料</span>
+              <span class="pill-v">${fmt(st.fuel)}</span>
+            </label>
+          </div>`;
       }
+
       return `
-        <div class="ocr-console ocr-bar ${ocr.exists ? 'is-on' : 'is-off'} ${state.ocrPulse ? 'is-pulse' : ''} ${state.ocrCollapsed ? 'is-collapsed' : ''}" id="ocr-bar">
-          <div class="ocr-c-head">
-            <div class="ocr-c-title">${statusHtml}${compactStamHtml}</div>
-            <div class="ocr-c-acts">
-              <button type="button" class="chip sm" id="ocr-sync-btn" title="从本机服务拉取最新 StarRailOCR 数据">刷新同步</button>
-              <button type="button" class="chip sm" id="ocr-import-btn" title="手动选择 inventory.json 或 stamina.json">导入 JSON</button>
-              <input type="file" id="ocr-file-input" accept=".json,application/json" hidden>
-              ${ocr.exists ? '<button type="button" class="chip sm" id="ocr-restore-btn" title="清除手动微调并恢复为 OCR 数值">恢复 OCR</button>' : ''}
-              ${ocr.exists ? '<button type="button" class="chip sm ghost-chip" id="ocr-clear-btn" title="清空已同步的背包与体力数据">清空</button>' : ''}
-              ${st ? `<button type="button" class="chip sm ghost-chip" id="ocr-collapse-btn" title="${state.ocrCollapsed ? '展开体力与资源面板' : '收起体力面板以腾出空间'}">${state.ocrCollapsed ? '展开 ▾' : '收起 ▴'}</button>` : ''}
-            </div>
+        <div class="ocr-strip ${ocr.exists ? 'is-on' : 'is-off'} ${state.ocrPulse ? 'is-pulse' : ''}" id="ocr-bar">
+          <div class="ocr-strip-left">
+            <span class="ocr-dot" aria-hidden="true"></span>
+            <span class="ocr-strip-lbl">${ocr.exists ? 'OCR 已同步' : '背包未同步'}</span>
+            ${pillsHtml}
           </div>
-          ${resHtml}
+          <div class="ocr-strip-acts">
+            <button type="button" class="chip sm ocr-sync-btn" id="ocr-sync-btn" title="从本机服务拉取最新 StarRailOCR 背包与开拓力数据">
+              <span class="sync-ico" aria-hidden="true">&#x21BB;</span><span class="sync-txt">刷新同步</span>
+            </button>
+            ${isEmbedded ? '<button type="button" class="chip sm ghost-chip" id="ocr-open-settings" title="设置与状态">&#x2699;</button>' : ''}
+          </div>
         </div>`;
+    }
+
+    async function triggerManualSync(btnEl) {
+      const btn = btnEl || document.getElementById('ocr-sync-btn');
+      if (btn && btn.classList.contains('is-loading')) return;
+      if (btn) { btn.classList.add('is-loading'); btn.disabled = true; }
+      const res = await fetchServerInventory(false);
+      const targets = [document.getElementById('ocr-sync-btn'), document.getElementById('set-sync-btn')].filter(Boolean);
+      targets.forEach(b => {
+        b.classList.remove('is-loading', 'is-ok', 'is-err');
+        b.disabled = false;
+        b.classList.add(res.ok ? 'is-ok' : 'is-err');
+      });
+      setTimeout(() => {
+        [document.getElementById('ocr-sync-btn'), document.getElementById('set-sync-btn')].filter(Boolean)
+          .forEach(b => b.classList.remove('is-ok', 'is-err'));
+      }, 1500);
+      if (!res.ok) {
+        showToast('✕ 同步失败：未检测到本机服务', 'err');
+      } else if (!res.exists) {
+        showToast('本机服务在线，暂无 StarRailOCR 同步数据', 'warn');
+      } else if (res.changed) {
+        showToast(`✓ 同步成功 · 已更新 ${res.count} 项背包数据`, 'ok');
+      } else {
+        showToast(`✓ 同步成功 · 已是最新数据（${res.count} 项）`, 'ok');
+      }
+      if (state.settingsOpen) renderSettingsModal();
     }
 
     function bindOcrConsole(scope) {
       const root = scope || calcOcrHost || calcOut;
       if (!root) return;
       const syncBtn = root.querySelector('#ocr-sync-btn');
-      if (syncBtn) syncBtn.onclick = async () => {
-        syncBtn.disabled = true;
-        const ok = await fetchServerInventory(false);
-        syncBtn.disabled = false;
-        syncBtn.textContent = ok ? '已同步' : '无本机服务';
-        setTimeout(() => { if (syncBtn) syncBtn.textContent = '刷新同步'; }, 1400);
-      };
-      const impBtn = root.querySelector('#ocr-import-btn');
-      const fileInp = root.querySelector('#ocr-file-input');
+      if (syncBtn) syncBtn.onclick = () => triggerManualSync(syncBtn);
+
+      const embSetBtn = root.querySelector('#ocr-open-settings');
+      if (embSetBtn) embSetBtn.onclick = () => openSettingsModal();
+
+      root.querySelectorAll('[data-stam-opt]').forEach(chk => {
+        chk.onchange = () => {
+          state.staminaOpts[chk.dataset.stamOpt] = !!chk.checked;
+          writeJSON(P_STAM_OPTS, state.staminaOpts);
+          const pill = chk.closest('.ocr-pill');
+          if (pill) pill.classList.toggle('is-checked', !!chk.checked);
+          state.ocrBarSig = ocrBarSignature();
+          if (planBaseCache) refreshPlan();
+          else renderResultsOnly();
+        };
+      });
+    }
+
+    async function fetchServerStatus() {
+      if (typeof fetch !== 'function' || !/^https?:$/i.test(location.protocol || '')) return null;
+      try {
+        const r = await fetch('/api/status', { cache: 'no-store' });
+        if (!r.ok) return null;
+        const s = await r.json();
+        if (s && typeof s === 'object') state.serverStatus = s;
+        return s;
+      } catch (e) {
+        return null;
+      }
+    }
+
+    function openSettingsModal() {
+      if (!calcSettings) return;
+      state.settingsOpen = true;
+      calcSettings.hidden = false;
+      requestAnimationFrame(() => calcSettings.classList.add('is-open'));
+      document.body.style.overflow = 'hidden';
+      renderSettingsModal();
+      fetchServerStatus().then(() => { if (state.settingsOpen) renderSettingsModal(); });
+    }
+
+    function closeSettingsModal() {
+      if (!calcSettings || calcSettings.hidden) return;
+      state.settingsOpen = false;
+      calcSettings.classList.remove('is-open');
+      document.body.style.overflow = '';
+      setTimeout(() => { if (!state.settingsOpen) calcSettings.hidden = true; }, 180);
+    }
+
+    function renderSettingsModal() {
+      if (!calcSettings) return;
+      const ocr = state.ocr || emptyOcr();
+      const st = ocr.stamina;
+      const o = state.staminaOpts || { usePower: true, useReserved: false, useFuel: false };
+      const t = state.lastTotals;
+      const needStam = t ? (t.stamina || 0) : 0;
+      const sc = staminaCreditInfo(needStam);
+      const srv = state.serverStatus;
+      const ver = (srv && srv.version) ? `v${srv.version}` : 'v1.3.1';
+      const dataRoot = (srv && srv.dataRoot) ? srv.dataRoot : '未连接到本机服务';
+      const srvOnline = !!(srv && srv.ok);
+      const curRates = (planBaseCache && planBaseCache.rates)
+        || (typeof SRData !== 'undefined' && SRData.plan ? SRData.plan({ rates: readJSON(P_RATES, {}) }).rates : null);
+      const hasCustomRates = Object.keys(readJSON(P_RATES, {}) || {}).length > 0;
+
+      let resCardsHtml = '';
+      if (st) {
+        const pPct = Math.min(100, Math.round((st.power / Math.max(1, st.powerMax)) * 100));
+        const isFull = st.power >= st.powerMax;
+        const fuelPower = st.fuel * (st.fuelPowerValue || 60);
+        const covPct = needStam > 0 ? Math.min(100, Math.round((sc.deduct / needStam) * 100)) : (sc.deduct > 0 ? 100 : 0);
+        resCardsHtml = `
+          <div class="ocr-res-grid settings-res-grid">
+            <div class="ocr-res-card is-toggleable ${o.usePower ? 'is-checked' : ''} ${isFull ? 'is-full' : ''}" data-set-stam-card="usePower">
+              <div class="ocr-res-top">
+                <label><input type="checkbox" data-set-stam-opt="usePower" ${o.usePower ? 'checked' : ''}> 开拓力</label>
+                ${isFull ? '<span class="ocr-full-tag">已满</span>' : `<span>${pPct}%</span>`}
+              </div>
+              <div class="ocr-res-val">${fmt(st.power)}<small>/ ${fmt(st.powerMax)}</small></div>
+              <div class="ocr-prog ${isFull ? 'is-full' : ''}"><i style="width:${pPct}%"></i></div>
+            </div>
+            <div class="ocr-res-card is-toggleable ${o.useReserved ? 'is-checked' : ''}" data-set-stam-card="useReserved">
+              <div class="ocr-res-top">
+                <label><input type="checkbox" data-set-stam-opt="useReserved" ${o.useReserved ? 'checked' : ''}> 后备开拓力</label>
+                <span>上限 2,400</span>
+              </div>
+              <div class="ocr-res-val">${fmt(st.reservedPower)}</div>
+              <div class="ocr-prog"><i style="width:${Math.min(100, Math.round((st.reservedPower / 2400) * 100))}%"></i></div>
+            </div>
+            <div class="ocr-res-card is-toggleable ${o.useFuel ? 'is-checked' : ''}" data-set-stam-card="useFuel">
+              <div class="ocr-res-top">
+                <label><input type="checkbox" data-set-stam-opt="useFuel" ${o.useFuel ? 'checked' : ''}> 燃料</label>
+                <span>+${st.fuelPowerValue || 60}/个</span>
+              </div>
+              <div class="ocr-res-val">${fmt(st.fuel)}<small>= ${fmt(fuelPower)} 体力</small></div>
+            </div>
+            <div class="ocr-res-card">
+              <div class="ocr-res-top">
+                <span>星琼 · 总可用</span>
+                <span>合计 ${fmt(st.totalAvailablePower)}</span>
+              </div>
+              <div class="ocr-res-val jade">${fmt(st.stellarJade || 0)}<small>星琼</small></div>
+            </div>
+          </div>
+          ${needStam > 0 ? `
+            <div class="ocr-cover settings-cover">
+              <div class="ocr-cover-head">
+                <span>已勾选抵扣 <b>${fmt(sc.deduct)}</b> / 本次需刷 <b>${fmt(needStam)}</b> 开拓力</span>
+                ${sc.netStamina <= 0
+                  ? '<span class="ok">✓ 现有体力已足够刷齐</span>'
+                  : `<span>覆盖 <b>${covPct}%</b> · 还差 <b>${fmt(sc.netStamina)}</b>（约 ${sc.netDays} 天${fmtEtaDate(sc.netDays) ? ` · 预计 ${fmtEtaDate(sc.netDays)}` : ''}）</span>`}
+              </div>
+              <div class="ocr-prog ${sc.netStamina <= 0 ? 'is-ok' : ''}"><i style="width:${covPct}%"></i></div>
+            </div>` : ''}`;
+      }
+
+      calcSettings.innerHTML = `
+        <div class="picker-dialog settings-dialog">
+          <div class="picker-head">
+            <h3>设置与状态</h3>
+            <button type="button" class="lc-close" id="settings-close" aria-label="关闭">✕</button>
+          </div>
+          <div class="settings-body">
+            <div class="settings-sec">
+              <div class="settings-sec-head">
+                <span class="settings-sec-title">背包与开拓力同步（StarRailOCR）</span>
+                <span class="settings-sync-pill ${ocr.exists ? 'is-on' : ''}">${ocr.exists ? `✦ ${esc(ocr.source || 'StarRailOCR')} · ${fmt(ocr.count)} 项${ocr.updatedAt ? ` · ${esc(fmtSyncTime(ocr.updatedAt))}` : ''}` : '未同步'}</span>
+              </div>
+              ${resCardsHtml || '<p class="hint settings-empty-hint">监听本机 <code>POST /api/inventory</code>，可直接用 StarRailOCR 实时回填或点击下方「导入 JSON」。</p>'}
+              <div class="settings-acts">
+                <button type="button" class="chip sm ocr-sync-btn" id="set-sync-btn"><span class="sync-ico" aria-hidden="true">&#x21BB;</span><span class="sync-txt">刷新同步</span></button>
+                <button type="button" class="chip sm" id="set-import-btn" title="手动选择 inventory.json 或 stamina.json">导入 JSON</button>
+                <input type="file" id="set-file-input" accept=".json,application/json" hidden>
+                ${ocr.exists ? '<button type="button" class="chip sm" id="set-restore-btn" title="清除手动微调并恢复为 OCR 数值">恢复 OCR</button>' : ''}
+                ${ocr.exists ? '<button type="button" class="chip sm ghost-chip" id="set-clear-btn" title="清空已同步的背包与体力数据">清空数据</button>' : ''}
+              </div>
+            </div>
+            <div class="settings-sec">
+              <div class="settings-sec-title">界面显示</div>
+              <label class="settings-toggle-row">
+                <span>主界面显示开拓力快捷抵扣选项</span>
+                <input type="checkbox" id="set-show-pills" ${state.showMainStamPills ? 'checked' : ''}>
+              </label>
+            </div>
+            ${curRates ? `
+            <div class="settings-sec">
+              <div class="settings-sec-head">
+                <span class="settings-sec-title">掉落参数（每次期望，默认取均衡 5 档）</span>
+                ${hasCustomRates ? '<button type="button" class="chip sm ghost-chip" id="set-rates-reset">恢复默认</button>' : ''}
+              </div>
+              <details class="plan-rates settings-rates">
+                <summary>展开调整副本掉落期望与周本上限</summary>
+                <div class="rates-grid">${rateInputs(curRates)}</div>
+                <p class="hint settings-rates-hint">花萼按「最高阶等效」折算（低阶 3:1 合成），行迹花萼一次产 0.155 紫 + 1 蓝 + 1.25 绿 ⇒ 约 0.63 紫/次；凝滞虚影 30 体力、周本 30 体力。</p>
+              </details>
+            </div>` : ''}
+            <div class="settings-sec">
+              <div class="settings-sec-title">程序与服务信息</div>
+              <div class="settings-kv">
+                <div><span>当前版本</span><b>StarRail-Calc ${esc(ver)}</b></div>
+                <div><span>本机服务</span><b class="${srvOnline ? 'st-ok' : 'st-dim'}">${srvOnline ? '运行中（POST /api/inventory）' : '离线 / 静态模式'}</b></div>
+                <div><span>数据目录</span><b class="mono">${esc(dataRoot)}</b></div>
+              </div>
+            </div>
+          </div>
+        </div>`;
+
+      const cls = calcSettings.querySelector('#settings-close');
+      if (cls) cls.onclick = closeSettingsModal;
+      calcSettings.onclick = (e) => { if (e.target === calcSettings) closeSettingsModal(); };
+
+      const setSyncBtn = calcSettings.querySelector('#set-sync-btn');
+      if (setSyncBtn) setSyncBtn.onclick = () => triggerManualSync(setSyncBtn);
+
+      calcSettings.querySelectorAll('[data-set-stam-card]').forEach(card => {
+        card.onclick = (ev) => {
+          if (ev.target.closest('input, label')) return;
+          const chk = card.querySelector('[data-set-stam-opt]');
+          if (!chk) return;
+          chk.checked = !chk.checked;
+          chk.dispatchEvent(new Event('change'));
+        };
+      });
+      calcSettings.querySelectorAll('[data-set-stam-opt]').forEach(chk => {
+        chk.onchange = () => {
+          state.staminaOpts[chk.dataset.setStamOpt] = !!chk.checked;
+          writeJSON(P_STAM_OPTS, state.staminaOpts);
+          syncOcrBarHost(true);
+          if (planBaseCache) refreshPlan();
+          else renderResultsOnly();
+          renderSettingsModal();
+        };
+      });
+
+      const showPillsCb = calcSettings.querySelector('#set-show-pills');
+      if (showPillsCb) {
+        showPillsCb.onchange = () => {
+          state.showMainStamPills = !!showPillsCb.checked;
+          writeJSON(P_UI_OPTS, { showMainStamPills: state.showMainStamPills });
+          syncOcrBarHost(true);
+        };
+      }
+
+      calcSettings.querySelectorAll('[data-rate]').forEach(inp => {
+        inp.onchange = () => {
+          const path = inp.dataset.rate.split('.');
+          const over = readJSON(P_RATES, {});
+          let node = over;
+          for (let i = 0; i < path.length - 1; i++) node = node[path[i]] = (node[path[i]] && typeof node[path[i]] === 'object') ? node[path[i]] : {};
+          const v = Number(inp.value);
+          if (Number.isFinite(v) && v >= 0) node[path[path.length - 1]] = v;
+          writeJSON(P_RATES, over);
+          renderResultsOnly();
+          showToast('✓ 掉落参数已更新', 'ok');
+        };
+      });
+      const resetRatesBtn = calcSettings.querySelector('#set-rates-reset');
+      if (resetRatesBtn) {
+        resetRatesBtn.onclick = () => {
+          try { localStorage.removeItem(P_RATES); } catch (e) { /* ignore */ }
+          renderResultsOnly();
+          renderSettingsModal();
+          showToast('✓ 已恢复默认掉落参数', 'ok');
+        };
+      }
+
+      const impBtn = calcSettings.querySelector('#set-import-btn');
+      const fileInp = calcSettings.querySelector('#set-file-input');
       if (impBtn && fileInp) {
         impBtn.onclick = () => fileInp.click();
         fileInp.onchange = () => {
@@ -337,67 +623,83 @@
           reader.onload = () => {
             try {
               const obj = JSON.parse(String(reader.result || '{}'));
-              applyInventory(obj, { merge: true, resetManual: true, rerender: true });
+              const next = applyInventory(obj, { merge: true, resetManual: true, rerender: true });
+              showToast(`✓ 已导入 ${next.count || 0} 项背包数据`, 'ok');
             } catch (e) {
-              alert('JSON 格式无法解析：' + e.message);
+              showToast('✕ JSON 格式无法解析：' + e.message, 'err');
             }
           };
           reader.readAsText(f, 'utf-8');
           fileInp.value = '';
         };
       }
-      const restoreBtn = root.querySelector('#ocr-restore-btn');
+      const restoreBtn = calcSettings.querySelector('#set-restore-btn');
       if (restoreBtn) restoreBtn.onclick = () => {
         try { localStorage.removeItem(P_PLAN); } catch (e) { /* ignore */ }
         renderResultsOnly();
+        showToast('✓ 已恢复为 OCR 原始数值', 'ok');
       };
-      const ocrClrBtn = root.querySelector('#ocr-clear-btn');
-      if (ocrClrBtn) ocrClrBtn.onclick = () => { clearServerInventory(); };
-      const colBtn = root.querySelector('#ocr-collapse-btn');
-      if (colBtn) colBtn.onclick = () => {
-        state.ocrCollapsed = !state.ocrCollapsed;
-        if (calcOcrHost) {
-          calcOcrHost.innerHTML = renderOcrBar(state.lastTotals);
-          bindOcrConsole(calcOcrHost);
-        }
-      };
-      root.querySelectorAll('[data-stam-card]').forEach(card => {
-        card.onclick = (ev) => {
-          if (ev.target.closest('input, label')) return;
-          const chk = card.querySelector('[data-stam-opt]');
-          if (!chk) return;
-          chk.checked = !chk.checked;
-          chk.dispatchEvent(new Event('change'));
+      const clrBtn = calcSettings.querySelector('#set-clear-btn');
+      if (clrBtn) clrBtn.onclick = () => { clearServerInventory(); };
+    }
+
+    function initTopbarPopovers() {
+      if (calcInfoPopover) {
+        calcInfoPopover.innerHTML = renderInfoNoteHtml();
+      }
+      if (btnCalcInfo && calcInfoPopover && calcInfoAnchor) {
+        let hideTimer = null;
+        const showPop = () => {
+          if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; }
+          calcInfoPopover.hidden = false;
+          requestAnimationFrame(() => calcInfoPopover.classList.add('is-open'));
+          btnCalcInfo.setAttribute('aria-expanded', 'true');
         };
-      });
-      root.querySelectorAll('[data-stam-opt]').forEach(chk => {
-        chk.onchange = () => {
-          state.staminaOpts[chk.dataset.stamOpt] = !!chk.checked;
-          writeJSON(P_STAM_OPTS, state.staminaOpts);
-          if (calcOcrHost) {
-            calcOcrHost.innerHTML = renderOcrBar(state.lastTotals);
-            bindOcrConsole(calcOcrHost);
+        const hidePop = (force) => {
+          if (!force && state.infoPinned) return;
+          calcInfoPopover.classList.remove('is-open');
+          btnCalcInfo.setAttribute('aria-expanded', 'false');
+          hideTimer = setTimeout(() => {
+            if (!calcInfoPopover.classList.contains('is-open')) calcInfoPopover.hidden = true;
+          }, 160);
+        };
+        calcInfoAnchor.addEventListener('mouseenter', showPop);
+        calcInfoAnchor.addEventListener('mouseleave', () => hidePop(false));
+        btnCalcInfo.addEventListener('click', (e) => {
+          e.stopPropagation();
+          state.infoPinned = !state.infoPinned;
+          btnCalcInfo.classList.toggle('is-active', state.infoPinned);
+          if (state.infoPinned) showPop();
+          else hidePop(true);
+        });
+        document.addEventListener('click', (e) => {
+          if (state.infoPinned && !calcInfoAnchor.contains(e.target)) {
+            state.infoPinned = false;
+            btnCalcInfo.classList.remove('is-active');
+            hidePop(true);
           }
-          if (planBaseCache) refreshPlan();
-          else renderResultsOnly();
-        };
+        });
+      }
+      if (btnCalcSettings) {
+        btnCalcSettings.addEventListener('click', openSettingsModal);
+      }
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && state.settingsOpen) closeSettingsModal();
       });
     }
+    initTopbarPopovers();
 
     function startOcrPolling() {
       if (state.ocrPolling || typeof fetch !== 'function' || !/^https?:$/i.test(location.protocol || '')) return;
       state.ocrPolling = true;
       const checkRev = async () => {
         if (calcView.hidden) return;
-        try {
-          const r = await fetch('/api/status', { cache: 'no-store' });
-          if (!r.ok) return;
-          const s = await r.json();
-          if (s && typeof s.inventoryRev === 'number' && s.inventoryRev !== state.ocr.rev) {
-            await fetchServerInventory(true);
-          }
-        } catch (e) { /* ignore */ }
+        const s = await fetchServerStatus();
+        if (s && typeof s.inventoryRev === 'number' && s.inventoryRev !== state.ocr.rev) {
+          await fetchServerInventory(true);
+        }
       };
+      checkRev();
       setInterval(checkRev, 3500);
       window.addEventListener('focus', checkRev);
     }
@@ -621,10 +923,10 @@
       const relicCard = `
         <div class="panel calc-slot calc-slot-relic">
           <div class="slot-head">
-            <span class="slot-tag">遗器 <em class="opt">配装 & 强化</em></span>
+            <span class="slot-tag">遗器 <em class="opt">配装</em></span>
             <div class="slot-head-acts">
-              ${hasRec ? '<button type="button" class="chip sm accent-chip" id="calc-apply-rec">套用推荐</button>' : ''}
-              <button type="button" class="chip sm" id="calc-relic-mode">${state.relicOuterMode === '4' ? '切 2+2' : '切 4件套'}</button>
+              ${hasRec ? '<button type="button" class="chip sm accent-chip" id="calc-apply-rec" title="套用当前角色推荐遗器套装">推荐</button>' : ''}
+              <button type="button" class="chip sm" id="calc-relic-mode" title="切换外圈 4 件套或 2+2 散搭">${state.relicOuterMode === '4' ? '2+2' : '4件套'}</button>
               ${(outer1 || outer2 || inner || state.relicCount > 0) ? '<button type="button" class="chip sm ghost-chip" data-clear="relic">清空</button>' : ''}
             </div>
           </div>
@@ -635,7 +937,7 @@
           </div>
           <div class="relic-enh">
             <div class="slot-lv-row">
-              <span class="slot-lv-lbl">5★ 强化估算</span>
+              <span class="slot-lv-lbl">强化估算</span>
               <span class="slot-lv-inputs">
                 <select id="calc-rel-cnt" aria-label="强化件数">
                   ${[0, 1, 2, 3, 4, 5, 6].map(n => `<option value="${n}" ${state.relicCount === n ? 'selected' : ''}>${n} 件</option>`).join('')}
@@ -651,10 +953,10 @@
               <button type="button" class="chip sm ${state.relicCount === 4 && state.relicFrom === 0 && state.relicTo === 15 ? 'on' : ''}" data-qrel="4,0,15">4件 +15</button>
               <button type="button" class="chip sm ${state.relicCount === 0 ? 'on' : ''}" data-qrel="0,0,15">不计</button>
             </div>
-            <div class="relic-enh-sum">
+            <div class="relic-enh-sum" title="${rel.exp > 0 ? '' : '仅统计强化经验与信用点，不计入刷取体力'}">
               ${rel.exp > 0
-                ? `<span>经验 <b>${fmt(rel.exp)}</b></span><span>${specialIconImg('relicCrystal')}遗失晶块 <b>×${fmt(rel.crystals)}</b>${rel.fragments ? ` + ${specialIconImg('relicFragment')}碎金×${rel.fragments}` : ''}</span><span>${specialIconImg('credit')}信用点 <b class="gold">${fmt(rel.credits)}</b></span>`
-                : '<span class="hint">仅统计强化经验与信用点，不计入刷取体力</span>'}
+                ? `<span>经验 <b>${fmt(rel.exp)}</b></span><span>${specialIconImg('relicCrystal')}晶块 <b>×${fmt(rel.crystals)}</b>${rel.fragments ? ` + 碎金×${rel.fragments}` : ''}</span><span>${specialIconImg('credit')}<b class="gold">${fmt(rel.credits)}</b></span>`
+                : '<span class="hint">仅计强化经验与信用点（不计体力）</span>'}
             </div>
           </div>
         </div>`;
@@ -892,13 +1194,16 @@
               <div class="calc-trace-presets" role="group" aria-label="快捷行迹档位">
                 ${presetDefs.map(p => `<button type="button" class="chip sm" data-quick-preset="${p.id}" title="${p.tip}">${p.label}</button>`).join('')}
               </div>
-              <button type="button" class="chip sm accent-chip" id="calc-trace-toggle">${state.traceOpen ? '收起图 ▴' : '行迹图 ▾'}</button>
+              <button type="button" class="chip sm accent-chip calc-trace-toggle" id="calc-trace-toggle" aria-expanded="${state.traceOpen ? 'true' : 'false'}"><span class="tt-lbl">${state.traceOpen ? '收起图' : '行迹图'}</span><span class="tt-chev" aria-hidden="true">▾</span></button>
             </div>
           </div>
-          <div class="calc-trace-stage" ${state.traceOpen ? '' : 'hidden'}></div>
+          <div class="calc-trace-collapse" aria-hidden="${state.traceOpen ? 'false' : 'true'}">
+            <div class="calc-trace-stage"><div class="calc-trace-stage-inner"></div></div>
+          </div>
         </div>`;
 
-      const stage = calcTraceBox.querySelector('.calc-trace-stage');
+      const stage = calcTraceBox.querySelector('.calc-trace-stage-inner');
+      const collapseEl = calcTraceBox.querySelector('.calc-trace-collapse');
       const tog = calcTraceBox.querySelector('#calc-trace-toggle');
       calcTraceBox.querySelectorAll('[data-quick-preset]').forEach(btn => {
         btn.addEventListener('click', () => {
@@ -909,14 +1214,12 @@
       if (tog) {
         tog.addEventListener('click', () => {
           const panel = calcTraceBox.querySelector('.calc-trace-panel');
-          const apply = () => {
-            state.traceOpen = !state.traceOpen;
-            stage.hidden = !state.traceOpen;
-            if (panel) panel.classList.toggle('is-open', state.traceOpen);
-            tog.textContent = state.traceOpen ? '收起图 ▴' : '行迹图 ▾';
-          };
-          if (window.SRAnim && window.SRAnim.smoothSize && panel) window.SRAnim.smoothSize(panel, apply);
-          else apply();
+          state.traceOpen = !state.traceOpen;
+          if (panel) panel.classList.toggle('is-open', state.traceOpen);
+          if (collapseEl) collapseEl.setAttribute('aria-hidden', state.traceOpen ? 'false' : 'true');
+          tog.setAttribute('aria-expanded', state.traceOpen ? 'true' : 'false');
+          const lbl = tog.querySelector('.tt-lbl');
+          if (lbl) lbl.textContent = state.traceOpen ? '收起图' : '行迹图';
         });
       }
 
@@ -1245,7 +1548,7 @@
       if (!ocr.exists) {
         return `<div class="panel">
           <h3>背包库存 <span class="hint">尚未同步数据</span></h3>
-          <p class="hint">连接 StarRailOCR 推送 <code>POST /api/inventory</code>，或点击顶部「导入 JSON」导入本地背包文件后，即可在此按分类核对与微调全部材料数量。</p>
+          <p class="hint">连接 StarRailOCR 推送 <code>POST /api/inventory</code>，或点击右上角「⚙ 设置」导入本地 JSON 后，即可在此按分类核对与微调全部材料数量。</p>
         </div>`;
       }
       const bag = ocr.items || {};
@@ -1386,15 +1689,54 @@
           <td class="r stam" data-label="体力">${d.stamina ? fmt(d.stamina) : '—'}</td>
         </tr>`;
       }).join('');
-      const enemyNote = noStamRows.map(r => {
+      const enemyNote = noStamRows.map((r, idx) => {
         const showLack = !!(state.ocr && state.ocr.exists);
-        const bodyChips = r.detailItems && r.detailItems.length
-          ? `<span class="enemy-chips">${detailChips(r.detailItems, showLack)}</span>`
+        const bag = (state.ocr && state.ocr.items) || {};
+        const list = r.detailItems || [];
+        let sumBadge = '';
+        if (r.kind === 'fate') {
+          const totalNeed = list.reduce((acc, it) => acc + (Number(it.count) || 0), 0);
+          if (showLack && list.length) {
+            const lack = list.reduce((acc, it) => acc + Math.max(0, (Number(it.count) || 0) - Math.max(0, Number(bag[String(it.id)]) || 0)), 0);
+            sumBadge = lack <= 0
+              ? `<span class="ef-badge is-ok">需 ${fmt(totalNeed)} · ✓ 已齐</span>`
+              : `<span class="ef-badge is-lack">需 ${fmt(totalNeed)} · 缺 ${fmt(lack)}</span>`;
+          } else {
+            sumBadge = `<span class="ef-badge">需 ${fmt(totalNeed)}</span>`;
+          }
+        } else {
+          const totalKinds = list.length || (r.detail ? r.detail.length : 0);
+          if (showLack && list.length) {
+            const lackKinds = list.filter(it => Math.max(0, Number(bag[String(it.id)]) || 0) < (Number(it.count) || 0)).length;
+            sumBadge = lackKinds === 0
+              ? `<span class="ef-badge is-ok">共 ${totalKinds} 种 · ✓ 已齐</span>`
+              : `<span class="ef-badge is-lack">共 ${totalKinds} 种 · 缺 ${lackKinds} 种</span>`;
+          } else {
+            sumBadge = `<span class="ef-badge">共 ${totalKinds} 种</span>`;
+          }
+        }
+        const bodyChips = list.length
+          ? `<span class="enemy-chips">${detailChips(list, showLack)}</span>`
           : r.detail.map(esc).join('，');
         const tailHint = r.kind === 'fate'
-          ? '（不耗开拓力，通过模拟/差分宇宙积分、无名勋礼、活动或商店兑换获取）'
-          : '（不耗开拓力，按地图/模拟宇宙刷取）';
-        return `<div class="enemy-note"><b>${esc(r.label)}</b>：${bodyChips}<span class="hint">${tailHint}</span></div>`;
+          ? '不耗开拓力，通过模拟/差分宇宙积分、无名勋礼、活动或商店兑换获取'
+          : '不耗开拓力，按地图 / 模拟宇宙刷取';
+        return `
+          <div class="enemy-fold" data-enemy-fold="${idx}">
+            <button type="button" class="enemy-fold-head" aria-expanded="false">
+              <span class="ef-title">${esc(r.label)}</span>
+              ${sumBadge}
+              <span class="ef-chev" aria-hidden="true">▾</span>
+            </button>
+            <div class="enemy-fold-collapse" aria-hidden="true">
+              <div class="enemy-fold-body">
+                <div class="enemy-fold-inner">
+                  ${bodyChips}
+                  <div class="hint ef-hint">${tailHint}</div>
+                </div>
+              </div>
+            </div>
+          </div>`;
       }).join('');
       const t = planTotals(base, owned);
       return `<div class="panel plan">
@@ -1414,12 +1756,6 @@
           <div class="plan-total">${totalsHtml(t)}</div>
           <button class="chip" id="plan-clear">清空已填</button>
         </div>
-        <details class="plan-rates">
-          <summary>掉落参数（每次期望，可改；默认取维基均衡5 档）</summary>
-          <div class="rates-grid">${rateInputs(base.rates)}</div>
-          <p class="hint">花萼按「最高阶等效」折算（低阶 3:1 合成），行迹花萼一次产 0.155 紫 + 1 蓝 + 1.25 绿 ⇒ 约 0.63 紫/次；
-          凝滞虚影 30 体力、周本 30 体力。数字来自 biligame 维基，会随版本变化。</p>
-        </details>
       </div>`;
     }
 
@@ -1481,10 +1817,6 @@
       const box = calcOut.querySelector('.plan-total');
       if (box) box.innerHTML = totalsHtml(t);
       updateDashboard(t, null, null);
-      if (calcOcrHost) {
-        calcOcrHost.innerHTML = renderOcrBar(t);
-        bindOcrConsole(calcOcrHost);
-      }
     }
 
     function bindPlan() {
@@ -1492,13 +1824,18 @@
 
       calcOut.querySelectorAll('.calc-tab-btn').forEach(b => {
         b.addEventListener('click', () => {
+          if (state.activeTab === b.dataset.tab) return;
           state.activeTab = b.dataset.tab;
-          const apply = () => {
-            calcOut.querySelectorAll('.calc-tab-btn').forEach(x => x.classList.toggle('on', x === b));
-            calcOut.querySelectorAll('[data-tab-panel]').forEach(p => { p.hidden = p.dataset.tabPanel !== state.activeTab; });
-          };
-          if (window.SRAnim && window.SRAnim.smoothSize) window.SRAnim.smoothSize(calcOut, apply);
-          else apply();
+          calcOut.querySelectorAll('.calc-tab-btn').forEach(x => x.classList.toggle('on', x === b));
+          calcOut.querySelectorAll('[data-tab-panel]').forEach(p => {
+            const active = p.dataset.tabPanel === state.activeTab;
+            p.hidden = !active;
+            if (active) {
+              p.classList.remove('tab-fade-in');
+              void p.offsetWidth;
+              p.classList.add('tab-fade-in');
+            }
+          });
         });
       });
 
@@ -1565,6 +1902,16 @@
         state.hideDone = !!hd.checked;
         refreshPlan();
       };
+      calcOut.querySelectorAll('.enemy-fold-head').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const fold = btn.closest('.enemy-fold');
+          if (!fold) return;
+          const open = fold.classList.toggle('is-open');
+          btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+          const col = fold.querySelector('.enemy-fold-collapse');
+          if (col) col.setAttribute('aria-hidden', open ? 'false' : 'true');
+        });
+      });
       const tt = $('#plan-traces');
       if (tt) tt.onchange = () => {
         try { localStorage.setItem('sr.traces', tt.checked ? '1' : '0'); } catch (e) { /* ignore */ }
@@ -1575,18 +1922,6 @@
         try { localStorage.removeItem(P_PLAN); } catch (e) { /* ignore */ }
         renderResultsOnly();
       };
-      calcOut.querySelectorAll('[data-rate]').forEach(inp => {
-        inp.onchange = () => {
-          const path = inp.dataset.rate.split('.');
-          const over = readJSON(P_RATES, {});
-          let node = over;
-          for (let i = 0; i < path.length - 1; i++) node = node[path[i]] = (node[path[i]] && typeof node[path[i]] === 'object') ? node[path[i]] : {};
-          const v = Number(inp.value);
-          if (Number.isFinite(v) && v >= 0) node[path[path.length - 1]] = v;
-          writeJSON(P_RATES, over);
-          renderResultsOnly();
-        };
-      });
     }
 
     function bindInventoryControls() {
@@ -1679,10 +2014,7 @@
       }
       state.lastNeedMap = needMap;
 
-      if (calcOcrHost) {
-        calcOcrHost.innerHTML = renderOcrBar(t);
-        bindOcrConsole(calcOcrHost);
-      }
+      syncOcrBarHost(false);
 
       const creditParts = [];
       if (cRes) creditParts.push(`角色 ${fmt(cRes.totalCredits)}`);
@@ -1749,17 +2081,11 @@
         </div>
         <div data-tab-panel="inventory" ${state.activeTab === 'inventory' ? '' : 'hidden'}>
           ${renderInventoryTab(needMap)}
-        </div>
-
-        <p class="hint calc-note">
-          经验曲线：角色 1→80 = 5,800,000（290 本漫游指南），光锥按星级分别校准（5★ 995,700 / 4★ 663,800 / 3★ 398,280），段内为平滑插值 ±2%；
-          升级信用点 = 经验 × ${CURVES.character.creditsRate}（角色）/ × ${CURVES.lightcone.creditsRate}（光锥），晋阶与行迹按游戏数据表精确累加；
-          5★ 遗器 +0→+15 每件需 76,000 经验与 76,000 信用点（不估算遗器刷取体力）；命运的足迹不计入周本次数。
-        </p>`;
-      if (window.SRAnim && window.SRAnim.smoothSize) {
-        window.SRAnim.smoothSize(calcOut, () => { calcOut.innerHTML = outHtml; });
-      } else {
-        calcOut.innerHTML = outHtml;
+        </div>`;
+      const prevScrollY = window.scrollY;
+      calcOut.innerHTML = outHtml;
+      if (Math.abs(window.scrollY - prevScrollY) > 1) {
+        window.scrollTo(0, prevScrollY);
       }
       bindPlan();
     }
@@ -1798,6 +2124,7 @@
         samePathOnly: kind === 'lc' && !!c,
       };
       calcPicker.hidden = false;
+      requestAnimationFrame(() => calcPicker.classList.add('is-open'));
       document.body.style.overflow = 'hidden';
       renderPicker();
       const inp = calcPicker.querySelector('.picker-q');
@@ -1806,9 +2133,10 @@
 
     function closePicker() {
       if (!calcPicker || calcPicker.hidden) return;
-      calcPicker.hidden = true;
+      calcPicker.classList.remove('is-open');
       state.picker = null;
       document.body.style.overflow = '';
+      setTimeout(() => { if (!state.picker) calcPicker.hidden = true; }, 160);
     }
 
     function renderPicker() {

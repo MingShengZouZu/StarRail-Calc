@@ -1,7 +1,7 @@
 {
   "id": "calc",
   "name": "养成计算器",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "description": "独立养成规划桌面程序：可单独双击启动，共享本机 StarRail-MagicData 数据底库，支持从数据库传送角色/光锥/遗器与 StarRailOCR 背包体力实时联动。",
   "repo": "MingShengZouZu/StarRail-Calc",
   "type": "standalone-app",

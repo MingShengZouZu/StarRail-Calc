@@ -6,17 +6,31 @@
 <title>养成计算器 - StarRail-Calc</title>
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="calc.css">
+<style>
+html.sr-embedded header.topbar{display:none!important}
+html.sr-embedded main#app{padding-top:14px}
+</style>
+<script>
+if(new URLSearchParams(location.search).get('embedded')==='1'||window.self!==window.top){document.documentElement.classList.add('sr-embedded')}
+</script>
 </head>
 <body>
 <header class="topbar">
   <div class="brand pywebview-drag-region">
     <span class="logo">✦</span>
     <div class="brand-title">
-      <h1>StarRail-Calc <span class="badge" id="calc-mod-ver">v1.3.0</span></h1>
+      <h1>StarRail-Calc</h1>
       <span class="topbar-sub">养成计算器</span>
     </div>
   </div>
   <div class="topbar-drag pywebview-drag-region" aria-hidden="true"></div>
+  <div class="topbar-tools">
+    <div class="info-anchor" id="calc-info-anchor">
+      <button type="button" class="top-icon-btn" id="btn-calc-info" title="计算说明" aria-label="计算说明" aria-expanded="false">i</button>
+      <div class="calc-info-popover" id="calc-info-popover" role="tooltip" hidden></div>
+    </div>
+    <button type="button" class="top-icon-btn" id="btn-calc-settings" title="设置与状态" aria-label="设置与状态">&#x2699;</button>
+  </div>
   <div class="win-controls" id="win-controls" hidden>
     <button type="button" class="win-btn" id="win-min" title="最小化" aria-label="最小化">&#x2212;</button>
     <button type="button" class="win-btn" id="win-max" title="最大化 / 还原" aria-label="最大化或还原">&#x25A1;</button>
@@ -50,6 +64,8 @@
   </section>
 
   <div class="lc-modal calc-picker-modal" id="calc-picker" hidden role="dialog" aria-modal="true" aria-label="选择养成对象"></div>
+  <div class="lc-modal calc-settings-modal" id="calc-settings" hidden role="dialog" aria-modal="true" aria-label="设置与状态"></div>
+  <div class="calc-toast" id="calc-toast" role="status" aria-live="polite" aria-atomic="true"></div>
 </main>
 
 <datalist id="char-list"></datalist>

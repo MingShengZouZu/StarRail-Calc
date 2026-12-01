@@ -32,7 +32,7 @@ APP_DIR = (os.path.dirname(os.path.abspath(sys.executable))
            else os.path.dirname(os.path.abspath(__file__)))
 
 APP_ID = "calc"
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.3.1"
 WINDOW_TITLE = "养成计算器 - StarRail-Calc"
 DEFAULT_PORT = 8732
 CALC_WIDTH = 940
@@ -580,12 +580,17 @@ def _start_local_server(port: int, ui_dir: str, data_web_dir: str, inv_path: str
     inv_rev = [0]
     shared_data_dir = starrail_hub.data_dir(hub_root) if hub_root else ""
 
+    _INV_CORE_KEYS = {
+        "ok", "exists", "schema", "source", "updatedAt",
+        "receivedAt", "count", "items", "stamina", "rev", "extraKeys",
+    }
+
     def _load_inv():
         if not os.path.isfile(inv_path):
             return {
                 "ok": True, "exists": False, "schema": "starrail-magicdata-inventory-v1",
                 "source": "", "updatedAt": "", "receivedAt": "", "count": 0,
-                "items": {}, "stamina": None, "rev": inv_rev[0],
+                "items": {}, "stamina": None, "rev": inv_rev[0], "extraKeys": [],
             }
         try:
             mtime = int(os.path.getmtime(inv_path))
@@ -594,7 +599,8 @@ def _start_local_server(port: int, ui_dir: str, data_web_dir: str, inv_path: str
             rev = max(inv_rev[0], int(d.get("rev") or 1), mtime % 1000000)
             inv_rev[0] = rev
             items_map = d.get("items") if isinstance(d.get("items"), dict) else {}
-            return {
+            extras = {k: v for k, v in d.items() if k not in _INV_CORE_KEYS}
+            out = {
                 "ok": True, "exists": True,
                 "schema": d.get("schema") or "starrail-magicdata-inventory-v1",
                 "source": d.get("source") or "",
@@ -604,28 +610,38 @@ def _start_local_server(port: int, ui_dir: str, data_web_dir: str, inv_path: str
                 "items": items_map,
                 "stamina": d.get("stamina") if isinstance(d.get("stamina"), dict) else None,
                 "rev": rev,
+                "extraKeys": sorted(extras.keys()),
             }
+            out.update(extras)
+            return out
         except Exception:
-            return {"ok": True, "exists": False, "count": 0, "items": {}, "stamina": None, "rev": inv_rev[0]}
+            return {"ok": True, "exists": False, "count": 0, "items": {}, "stamina": None, "rev": inv_rev[0], "extraKeys": []}
 
     def _save_inv(body: dict):
         if not isinstance(body, dict):
             return None, "invalid json"
         raw_items = body.get("items")
         raw_stam = body.get("stamina")
-        if raw_items is None and raw_stam is None:
-            return None, "missing items or stamina"
+        incoming_extras = {k: v for k, v in body.items() if k not in _INV_CORE_KEYS}
+        if raw_items is None and raw_stam is None and not incoming_extras:
+            return None, "missing items, stamina, or data payload"
         with inv_lock:
             prev = _load_inv()
             items_map = dict(prev.get("items") or {})
             if isinstance(raw_items, dict):
                 items_map = {str(k): max(0, int(float(v))) for k, v in raw_items.items() if k and str(v) != ""}
             stam = raw_stam if isinstance(raw_stam, dict) else prev.get("stamina")
+            merged_extras = {k: v for k, v in prev.items() if k not in _INV_CORE_KEYS}
+            for k, v in incoming_extras.items():
+                if v is None:
+                    merged_extras.pop(k, None)
+                else:
+                    merged_extras[k] = v
             rev = max(inv_rev[0], int(prev.get("rev") or 0)) + 1
             inv_rev[0] = rev
             record = {
-                "schema": body.get("schema") or "starrail-magicdata-inventory-v1",
-                "source": body.get("source") or "StarRailOCR",
+                "schema": body.get("schema") or prev.get("schema") or "starrail-magicdata-inventory-v1",
+                "source": body.get("source") or prev.get("source") or "StarRailOCR",
                 "updatedAt": body.get("updatedAt") or time.strftime("%Y-%m-%dT%H:%M:%S"),
                 "receivedAt": time.strftime("%Y-%m-%d %H:%M:%S"),
                 "count": len(items_map),
@@ -633,8 +649,15 @@ def _start_local_server(port: int, ui_dir: str, data_web_dir: str, inv_path: str
                 "stamina": stam,
                 "rev": rev,
             }
+            record.update(merged_extras)
             starrail_hub.atomic_write_json(inv_path, record)
-            return {"ok": True, "count": len(items_map), "hasStamina": bool(stam), "rev": rev}, None
+            return {
+                "ok": True,
+                "count": len(items_map),
+                "hasStamina": bool(stam),
+                "extraKeys": sorted(merged_extras.keys()),
+                "rev": rev,
+            }, None
 
     def _clear_inv():
         with inv_lock:
@@ -782,6 +805,7 @@ def main(argv=None) -> int:
     ap.add_argument("--lc", default="", help="预填光锥 ID")
     ap.add_argument("--relic", default="", help="预填遗器 ID")
     ap.add_argument("--debug", action="store_true", help="开启调试工具")
+    ap.add_argument("--no-gui", action="store_true", help="仅启动本地 HTTP 服务，不打开桌面窗口（供工具箱内嵌使用）")
     ap.add_argument("--smoke-test", action="store_true", help="启动验证后自动退出")
     args = ap.parse_args(argv)
 
@@ -790,14 +814,14 @@ def main(argv=None) -> int:
 
     hub_root = starrail_hub.get_data_root()
     push_payload = {k: v for k, v in (("char", args.char), ("lc", args.lc), ("relic", args.relic)) if v}
-    if not args.smoke_test:
+    if not args.smoke_test and not args.no_gui:
         if _try_push_existing(args.port, push_payload, hub_root):
             return 0
         if not push_payload and _focus_existing_window(WINDOW_TITLE):
             return 0
 
-    # 首次启动引导：若尚未配置 StarRailHub 共享数据目录，先弹出原生引导窗让用户选择（烟雾测试跳过）
-    if not args.smoke_test and starrail_hub.needs_bootstrap():
+    # 首次启动引导：若尚未配置 StarRailHub 共享数据目录，先弹出原生引导窗让用户选择（烟雾测试/无窗口模式跳过）
+    if not args.smoke_test and not args.no_gui and starrail_hub.needs_bootstrap():
         picked_root = _prompt_first_run_data_root()
         if not picked_root:
             return 0
@@ -819,6 +843,35 @@ def main(argv=None) -> int:
             "请先安装或启动 StarRail-MagicData，或通过环境变量 STARRAIL_DATA_DIR 指定数据目录。",
         )
         return 1
+
+    if args.no_gui:
+        ui_dir = _find_ui_dir(data_web_dir)
+        inv_path = _inventory_path(data_web_dir, hub_root)
+        win_ref = [None]
+        httpd, port = _start_local_server(
+            args.port, ui_dir, data_web_dir, inv_path, win_ref,
+            hub_root=hub_root, magicdata_url=magicdata_url,
+        )
+        if httpd is None:
+            return 1
+        t = threading.Thread(target=httpd.serve_forever, name="sr-calc-http", daemon=True)
+        t.start()
+        _write_runtime_info(port)
+        starrail_hub.register_service(APP_ID, f"http://127.0.0.1:{port}", version=APP_VERSION, root=hub_root)
+        _log_event(hub_root, "INFO", f"started headless v{APP_VERSION} on 127.0.0.1:{port}")
+        try:
+            while True:
+                time.sleep(1.0)
+        except KeyboardInterrupt:
+            return 0
+        finally:
+            starrail_hub.unregister_service(APP_ID, root=hub_root)
+            _clear_runtime_info()
+            try:
+                httpd.shutdown()
+                httpd.server_close()
+            except Exception:
+                pass
 
     try:
         import webview
