@@ -8,8 +8,8 @@
 
 100% 独立运行 · 零内置游戏数据 · 只读消费 StarRailCore · StarRailOCR & StarRailRunner 跨模块联动
 
-[![Release](https://img.shields.io/github/v/release/MingShengZouZu/StarRail-Calc?style=flat-square&color=e4c378&label=Release)](https://github.com/MingShengZouZu/StarRail-Calc/releases/latest)
-[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-6ea8fe?style=flat-square)](https://github.com/MingShengZouZu/StarRail-Calc/releases/latest)
+[![Release](https://img.shields.io/github/v/release/MingShengZouZu/StarRailCalc?style=flat-square&color=e4c378&label=Release)](https://github.com/MingShengZouZu/StarRailCalc/releases/latest)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-6ea8fe?style=flat-square)](https://github.com/MingShengZouZu/StarRailCalc/releases/latest)
 [![Contract](https://img.shields.io/badge/CONTRACT-v2.3-a78bfa?style=flat-square)](https://github.com/MingShengZouZu/StarRailCore/blob/main/docs/CONTRACT.md)
 [![License](https://img.shields.io/badge/License-MIT-8f9bb2?style=flat-square)](LICENSE)
 
@@ -38,9 +38,9 @@
 | 模块 | 仓库 | 定位与职责 | 默认端口 |
 | --- | --- | --- | --- |
 | `StarRailCore` | [MingShengZouZu/StarRailCore](https://github.com/MingShengZouZu/StarRailCore) | 0 号纯数据与三层按需分包底库 / 契约总源 | 无（纯数据） |
-| `StarRailToolbox` | [MingShengZouZu/StarRail-Toolbox](https://github.com/MingShengZouZu/StarRail-Toolbox) | 统一模块管家 / 多源测速下载 / 多标签内嵌工作台 | `127.0.0.1:8730` |
-| `StarRailMagicData` | [MingShengZouZu/StarRail-MagicData](https://github.com/MingShengZouZu/StarRail-MagicData) | 纯视觉图鉴观察前端（零内置数据 / 零计算） | `127.0.0.1:8731` |
-| **`StarRailCalc`（本仓）** | [**MingShengZouZu/StarRail-Calc**](https://github.com/MingShengZouZu/StarRail-Calc) | **独立养成计算与刷取规划工作台** | **`127.0.0.1:8732`** |
+| `StarRailToolbox` | [MingShengZouZu/StarRailToolbox](https://github.com/MingShengZouZu/StarRailToolbox) | 统一模块管家 / 多源测速下载 / 多标签内嵌工作台 | `127.0.0.1:8730` |
+| `StarRailMagicData` | [MingShengZouZu/StarRailMagicData](https://github.com/MingShengZouZu/StarRailMagicData) | 纯视觉图鉴观察前端（零内置数据 / 零计算） | `127.0.0.1:8731` |
+| **`StarRailCalc`（本仓）** | [**MingShengZouZu/StarRailCalc**](https://github.com/MingShengZouZu/StarRailCalc) | **独立养成计算与刷取规划工作台** | **`127.0.0.1:8732`** |
 | `StarRailOCR` | [MingShengZouZu/StarRailOCR](https://github.com/MingShengZouZu/StarRailOCR) | 零点击背包材料与开拓力 OCR 识别工具 | `127.0.0.1:8733` |
 | `StarRailRunner` | `MingShengZouZu/StarRailRunner`（即将公开） | 自动化刷本执行器前端（消费 `user/farm_plan.json`） | `127.0.0.1:8734` |
 
@@ -58,11 +58,11 @@
 ## 🚀 快速开始
 
 ### 方式一：通过 StarRailToolbox 一键安装（推荐）
-1. 启动 [**StarRailToolbox**](https://github.com/MingShengZouZu/StarRail-Toolbox)，在模块商店中一键安装 **`StarRailCalc`**。
+1. 启动 [**StarRailToolbox**](https://github.com/MingShengZouZu/StarRailToolbox)，在模块商店中一键安装 **`StarRailCalc`**。
 2. Toolbox 会自动按需拉取并校验 `StarRailCore` 的 `core-meta`（~0.3 MB）与 `icons-common`（~6.1 MB）落盘至 `<dataRoot>/data/`，并支持在多标签页内嵌或独立窗口启动。
 
 ### 方式二：独立下载绿色版运行
-1. 前往 [**Releases 最新版本页**](https://github.com/MingShengZouZu/StarRail-Calc/releases/latest)，下载 **`StarRailCalc-<ver>-release.zip`**（附同名 `.sha256` 校验文件）。
+1. 前往 [**Releases 最新版本页**](https://github.com/MingShengZouZu/StarRailCalc/releases/latest)，下载 **`StarRailCalc-<ver>-release.zip`**（附同名 `.sha256` 校验文件）。
 2. 解压至任意目录（支持中文路径），双击 **`StarRailCalc.exe`**。
 3. 首次启动按原生引导窗选择共享数据根目录 `<dataRoot>`（如 `D:\StarRailHubData`，指针写入 `%LOCALAPPDATA%\StarRailHub\bootstrap.json`）；若尚未下载 `StarRailCore` 基础包，界面将直接展示当前 `<dataRoot>/data/` 路径并引导同步或切换目录。
 

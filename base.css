@@ -96,16 +96,14 @@ html {
 body {
   margin: 0;
   background:
-    radial-gradient(1100px 560px at 14% -8%, rgba(228, 195, 120, .11) 0%, transparent 58%),
-    radial-gradient(960px 520px at 88% 2%, rgba(78, 126, 214, .14) 0%, transparent 56%),
-    linear-gradient(rgba(228, 195, 120, .028) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(228, 195, 120, .028) 1px, transparent 1px),
-    url("assets/bg/starfield.png") center top / cover fixed no-repeat,
-    var(--bg);
-  background-size: auto, auto, 48px 48px, 48px 48px, cover, auto;
-  color: var(--txt);
-  font: 15px/1.6 "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    radial-gradient(ellipse 58% 40% at 16% 0%, rgba(228, 195, 120, 0.08), transparent 70%),
+    radial-gradient(ellipse 46% 36% at 88% 12%, rgba(110, 168, 254, 0.055), transparent 68%),
+    var(--sr-bg);
+  background-attachment: fixed;
+  color: var(--sr-txt);
+  font: 14px/1.55 "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
   min-height: 100vh;
+  -webkit-font-smoothing: antialiased;
 }
 
 .topbar {
