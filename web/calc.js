@@ -310,29 +310,61 @@
         </ul>`;
     }
 
+    // §8.6 图标美学红线：优先底库原版游戏图标（16px），无素材时自动回退 16×16 单色线性星轨金/灰 SVG，严禁系统彩色 Emoji
+    const RES_ICON_META = {
+      power: {
+        rel: 'icon/item/11.png',
+        svg: '<path d="M9.2 1.8 3.6 8.6h4.1L6.8 14.2l5.6-6.8H8.3l.9-5.6Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" fill="none"/>',
+      },
+      reserved: {
+        rel: 'icon/item/12.png',
+        svg: '<circle cx="8" cy="8" r="5.6" stroke="currentColor" stroke-width="1.35" fill="none"/><path d="M8 4.6v3.5l2.3 1.4" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
+      },
+      fuel: {
+        rel: 'icon/item/201.png',
+        svg: '<path d="M5.5 2.4h5M6.2 2.4v2.1L4.4 6.6v5.8c0 .9.7 1.6 1.6 1.6h4c.9 0 1.6-.7 1.6-1.6V6.6L9.8 4.5V2.4M5.4 9.2h5.2" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
+      },
+      jade: {
+        rel: 'icon/item/1.png',
+        svg: '<path d="M8 1.8 10.2 5.8 14.2 8l-4 2.2L8 14.2 5.8 10.2 1.8 8l4-2.2L8 1.8Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" fill="none"/>',
+      },
+    };
+    const resIconHtml = (kind) => {
+      const m = RES_ICON_META[kind];
+      if (!m) return '';
+      const src = iconUrl(m.rel);
+      return `<span class="sr-res-ico" aria-hidden="true">${src ? `<img class="sr-res-ico-img" src="${esc(src)}" alt="" width="16" height="16" loading="lazy" onerror="this.hidden=true;if(this.nextElementSibling)this.nextElementSibling.hidden=false">` : ''}<svg class="sr-res-ico-svg" viewBox="0 0 16 16" width="16" height="16"${src ? ' hidden' : ''}>${m.svg}</svg></span>`;
+    };
+
     function renderOcrBar() {
       const ocr = state.ocr || emptyOcr();
       const st = ocr.stamina;
       const o = state.staminaOpts || { usePower: true, useReserved: false, useFuel: false };
       const isEmbedded = document.documentElement.classList.contains('sr-embedded');
+      const scanTip = st
+        ? `上次同步：${ocr.updatedAt ? fmtSyncTime(ocr.updatedAt) : '未知'} · 折合总可用开拓力 ${fmt(st.totalAvailablePower)}`
+        : '监听本机 StarRailOCR 背包与开拓力同步';
 
       let pillsHtml = '';
       if (st && state.showMainStamPills) {
         const isFull = st.power >= st.powerMax;
         pillsHtml = `
-          <div class="ocr-pills" role="group" aria-label="开拓力抵扣选项">
+          <div class="ocr-pills sr-glass-capsule" role="group" aria-label="开拓力抵扣选项" title="${esc(scanTip)}">
             <label class="ocr-pill ${o.usePower ? 'is-checked' : ''} ${isFull ? 'is-full' : ''}" title="勾选后用当前开拓力抵扣预计刷取体力">
               <input type="checkbox" data-stam-opt="usePower" ${o.usePower ? 'checked' : ''}>
+              ${resIconHtml('power')}
               <span class="pill-k">开拓力</span>
               <span class="pill-v">${fmt(st.power)}<small>/${fmt(st.powerMax)}</small></span>
             </label>
             <label class="ocr-pill ${o.useReserved ? 'is-checked' : ''}" title="勾选后计入后备开拓力（上限 2,400）">
               <input type="checkbox" data-stam-opt="useReserved" ${o.useReserved ? 'checked' : ''}>
+              ${resIconHtml('reserved')}
               <span class="pill-k">后备</span>
               <span class="pill-v">${fmt(st.reservedPower)}</span>
             </label>
             <label class="ocr-pill ${o.useFuel ? 'is-checked' : ''}" title="勾选后计入燃料（+${st.fuelPowerValue || 60} 体力/个）">
               <input type="checkbox" data-stam-opt="useFuel" ${o.useFuel ? 'checked' : ''}>
+              ${resIconHtml('fuel')}
               <span class="pill-k">燃料</span>
               <span class="pill-v">${fmt(st.fuel)}</span>
             </label>
@@ -447,7 +479,7 @@
       const needStam = t ? (t.stamina || 0) : 0;
       const sc = staminaCreditInfo(needStam);
       const srv = state.serverStatus;
-      const ver = (srv && srv.version) ? `v${srv.version}` : 'v1.4.2';
+      const ver = (srv && srv.version) ? `v${srv.version}` : 'v1.4.3';
       const dataRoot = (srv && srv.dataRoot) ? srv.dataRoot : '未连接到本机服务';
       const srvOnline = !!(srv && srv.ok);
       const isEmbedded = document.documentElement.classList.contains('sr-embedded') || !!(srv && srv.embedded);
@@ -470,21 +502,21 @@
         const covPct = needStam > 0 ? Math.min(100, Math.round((sc.deduct / needStam) * 100)) : (sc.deduct > 0 ? 100 : 0);
         const scanTip = `上次同步：${ocr.updatedAt ? fmtSyncTime(ocr.updatedAt) : '未知'} · 折合总可用开拓力 ${fmt(st.totalAvailablePower)}`;
         resCardsHtml = `
-          <div class="sr-res-capsule-bar" title="${esc(scanTip)}">
+          <div class="sr-res-capsule-bar sr-glass-capsule" title="${esc(scanTip)}">
             <label class="sr-res-cap ${o.usePower ? 'is-on' : ''} ${isFull ? 'is-full' : ''}" data-set-stam-card="usePower">
               <input type="checkbox" data-set-stam-opt="usePower" ${o.usePower ? 'checked' : ''}>
-              <span>开拓力</span><b>${fmt(st.power)}/${fmt(st.powerMax)}</b>
+              ${resIconHtml('power')}<span>开拓力</span><b>${fmt(st.power)}/${fmt(st.powerMax)}</b>
             </label>
             <label class="sr-res-cap ${o.useReserved ? 'is-on' : ''}" data-set-stam-card="useReserved">
               <input type="checkbox" data-set-stam-opt="useReserved" ${o.useReserved ? 'checked' : ''}>
-              <span>后备</span><b>${fmt(st.reservedPower)}</b>
+              ${resIconHtml('reserved')}<span>后备</span><b>${fmt(st.reservedPower)}</b>
             </label>
             <label class="sr-res-cap ${o.useFuel ? 'is-on' : ''}" data-set-stam-card="useFuel" title="折合 +${fmt(fuelPower)} 开拓力">
               <input type="checkbox" data-set-stam-opt="useFuel" ${o.useFuel ? 'checked' : ''}>
-              <span>燃料</span><b>${fmt(st.fuel)}</b>
+              ${resIconHtml('fuel')}<span>燃料</span><b>${fmt(st.fuel)}</b>
             </label>
             <span class="sr-res-cap is-static" title="${esc(scanTip)}">
-              <span>星琼</span><b class="jade">${fmt(st.stellarJade || 0)}</b>
+              ${resIconHtml('jade')}<span>星琼</span><b class="jade">${fmt(st.stellarJade || 0)}</b>
             </span>
           </div>
           ${needStam > 0 ? `

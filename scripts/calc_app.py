@@ -39,7 +39,7 @@ APP_DIR = (os.path.dirname(os.path.abspath(sys.executable))
            else os.path.dirname(_SCRIPT_DIR))
 
 APP_ID = "calc"
-APP_VERSION = "1.4.2"
+APP_VERSION = "1.4.3"
 WINDOW_TITLE = "养成计算器 - StarRailCalc"
 DEFAULT_PORT = 8732
 CALC_WIDTH = 940
