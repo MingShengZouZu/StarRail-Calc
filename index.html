@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>养成计算器 - StarRail-Calc</title>
-<link rel="stylesheet" href="style.css">
+<title>养成计算器 - StarRailCalc</title>
+<link rel="stylesheet" href="base.css">
 <link rel="stylesheet" href="calc.css">
 <style>
 html.sr-embedded header.topbar{display:none!important}
@@ -19,7 +19,7 @@ if(new URLSearchParams(location.search).get('embedded')==='1'||window.self!==win
   <div class="brand pywebview-drag-region">
     <span class="logo">✦</span>
     <div class="brand-title">
-      <h1>StarRail-Calc</h1>
+      <h1>StarRailCalc</h1>
       <span class="topbar-sub">养成计算器</span>
     </div>
   </div>
@@ -107,7 +107,40 @@ if(new URLSearchParams(location.search).get('embedded')==='1'||window.self!==win
     if (ws) ws.hidden = true;
     if (ph) {
       ph.hidden = false;
-      ph.innerHTML = '<div class="mod-card"><h2>未检测到数据底库</h2><p class="mod-desc">StarRail-Calc 需要读取 StarRail-MagicData 的游戏数据（data.js / data.json / 图标）。请确保本机已安装 StarRail-MagicData 或设置了 STARRAIL_DATA_DIR。</p></div>';
+      const renderMissing = (st) => {
+        const dataDir = (st && st.dataDir) || '<dataRoot>/data';
+        const dataRoot = (st && st.dataRoot) || '<dataRoot>';
+        ph.innerHTML = `<div class="panel mod-card">
+          <h2>未检测到 StarRailCore 基础数据包（core-meta）</h2>
+          <p class="mod-desc">StarRailCalc 需要读取 0 号纯数据底库 <b>StarRailCore</b>（<code>core-meta</code> + <code>icons-common</code>）。</p>
+          <p class="mod-desc">当前数据目录：<code>${esc(dataDir)}</code>（共享根目录：<code>${esc(dataRoot)}</code>）</p>
+          <p class="hint">推荐通过 <b>StarRailToolbox</b> 一键下载并同步 StarRailCore 数据包，或点击下方按钮重新指定共享数据目录。</p>
+          <div class="mod-acts">
+            <button type="button" class="chip accent-chip" id="btn-repick-root">重新指定共享目录</button>
+            <button type="button" class="chip" id="btn-reload-core">重新检测</button>
+          </div>
+        </div>`;
+        const bPick = $('#btn-repick-root');
+        if (bPick) bPick.onclick = async () => {
+          bPick.disabled = true;
+          try {
+            const r = await fetch('/api/hub/data-root', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', 'X-SR-Request': '1' },
+              body: JSON.stringify({ pick: true }),
+            });
+            const j = await r.json();
+            if (j && j.ok && !j.cancelled) location.reload();
+          } catch (e) { /* ignore */ }
+          bPick.disabled = false;
+        };
+        const bRel = $('#btn-reload-core');
+        if (bRel) bRel.onclick = () => location.reload();
+      };
+      renderMissing(null);
+      if (typeof fetch === 'function' && /^https?:$/i.test(location.protocol || '')) {
+        fetch('/api/status', { cache: 'no-store' }).then(r => r.json()).then(renderMissing).catch(() => {});
+      }
     }
     return;
   }

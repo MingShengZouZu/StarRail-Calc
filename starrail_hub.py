@@ -90,6 +90,58 @@ def inventory_path(root: str) -> str:
     return os.path.join(user_dir(root), "inventory.json")
 
 
+def farm_plan_path(root: str) -> str:
+    return os.path.join(user_dir(root), "farm_plan.json")
+
+
+def _dir_non_empty(path: str) -> bool:
+    if not path or not os.path.isdir(path):
+        return False
+    try:
+        for _, _, files in os.walk(path):
+            if files:
+                return True
+    except OSError:
+        return False
+    return False
+
+
+def get_core_pack_status(data_web_dir: str) -> dict:
+    """按 CONTRACT.md v2.3 §4.1 检测 manifest.json 并核验三层分包磁盘目录非空。"""
+    res = {
+        "coreMeta": False,
+        "iconsCommon": False,
+        "artHd": False,
+        "coreVersion": "",
+        "manifestPacks": [],
+    }
+    if not data_web_dir or not os.path.isdir(data_web_dir):
+        return res
+    mf = os.path.join(data_web_dir, "manifest.json")
+    packs = {}
+    if os.path.isfile(mf):
+        try:
+            with open(mf, encoding="utf-8") as f:
+                m = json.load(f)
+            if isinstance(m, dict):
+                res["coreVersion"] = str(m.get("version") or "")
+                if isinstance(m.get("packs"), dict):
+                    packs = m["packs"]
+                    res["manifestPacks"] = sorted(packs.keys())
+        except Exception:
+            pass
+    has_meta_files = (
+        os.path.isfile(os.path.join(data_web_dir, "data.js"))
+        and os.path.isfile(os.path.join(data_web_dir, "srdata.js"))
+    )
+    has_icons = _dir_non_empty(os.path.join(data_web_dir, "assets", "icon"))
+    has_art = _dir_non_empty(os.path.join(data_web_dir, "assets", "image"))
+    res["coreMeta"] = has_meta_files and (not packs or "core-meta" in packs)
+    res["iconsCommon"] = has_icons and (not packs or "icons-common" in packs)
+    res["artHd"] = has_art and (not packs or "art-hd" in packs)
+    return res
+
+
 def ensure_layout(root: str) -> str:
     """创建 <dataRoot> 下的标准目录树。"""
     norm = os.path.abspath(os.path.expanduser(root))

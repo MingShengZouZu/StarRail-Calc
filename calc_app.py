@@ -16,6 +16,7 @@ import glob
 import json
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -32,13 +33,16 @@ APP_DIR = (os.path.dirname(os.path.abspath(sys.executable))
            else os.path.dirname(os.path.abspath(__file__)))
 
 APP_ID = "calc"
-APP_VERSION = "1.3.1"
-WINDOW_TITLE = "养成计算器 - StarRail-Calc"
+APP_VERSION = "1.4.0"
+WINDOW_TITLE = "养成计算器 - StarRailCalc"
 DEFAULT_PORT = 8732
 CALC_WIDTH = 940
 CALC_HEIGHT = 760
 CALC_MIN_SIZE = (760, 580)
-BG_COLOR = "#0b0f1a"
+BG_COLOR = "#080b14"
+
+# CONTRACT.md v2.3 §4.3：所有本地回环请求强制绕过系统代理
+_LOCAL_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 MIME = {
     ".html": "text/html; charset=utf-8",
@@ -505,7 +509,7 @@ def _try_push_existing(port: int, payload: dict, hub_root: str = "") -> bool:
 
     for p in ports:
         try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{p}/api/status", timeout=0.35) as r:
+            with _LOCAL_OPENER.open(f"http://127.0.0.1:{p}/api/status", timeout=0.35) as r:
                 info = json.loads(r.read().decode("utf-8"))
             if info.get("server") != "calc_app.py":
                 continue
@@ -520,7 +524,7 @@ def _try_push_existing(port: int, payload: dict, hub_root: str = "") -> bool:
                     "X-SR-Request": "1",
                 },
             )
-            with urllib.request.urlopen(req, timeout=1.0) as pr:
+            with _LOCAL_OPENER.open(req, timeout=1.0) as pr:
                 return pr.status == 200
         except Exception:
             continue
@@ -630,7 +634,12 @@ def _start_local_server(port: int, ui_dir: str, data_web_dir: str, inv_path: str
             items_map = dict(prev.get("items") or {})
             if isinstance(raw_items, dict):
                 items_map = {str(k): max(0, int(float(v))) for k, v in raw_items.items() if k and str(v) != ""}
-            stam = raw_stam if isinstance(raw_stam, dict) else prev.get("stamina")
+            prev_stam = prev.get("stamina") if isinstance(prev.get("stamina"), dict) else None
+            if isinstance(raw_stam, dict):
+                stam = dict(prev_stam or {})
+                stam.update(raw_stam)
+            else:
+                stam = prev_stam
             merged_extras = {k: v for k, v in prev.items() if k not in _INV_CORE_KEYS}
             for k, v in incoming_extras.items():
                 if v is None:
@@ -640,7 +649,7 @@ def _start_local_server(port: int, ui_dir: str, data_web_dir: str, inv_path: str
             rev = max(inv_rev[0], int(prev.get("rev") or 0)) + 1
             inv_rev[0] = rev
             record = {
-                "schema": body.get("schema") or prev.get("schema") or "starrail-magicdata-inventory-v1",
+                "schema": body.get("schema") or prev.get("schema") or "starrail-inventory-v1",
                 "source": body.get("source") or prev.get("source") or "StarRailOCR",
                 "updatedAt": body.get("updatedAt") or time.strftime("%Y-%m-%dT%H:%M:%S"),
                 "receivedAt": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -668,6 +677,45 @@ def _start_local_server(port: int, ui_dir: str, data_web_dir: str, inv_path: str
                     pass
             inv_rev[0] += 1
             return {"ok": True, "cleared": True, "rev": inv_rev[0]}
+
+    fp_path = starrail_hub.farm_plan_path(hub_root) if hub_root else os.path.join(os.path.dirname(inv_path), "farm_plan.json")
+    fp_lock = threading.Lock()
+
+    def _load_farm_plan():
+        if not os.path.isfile(fp_path):
+            return {"ok": True, "exists": False, "schema": "starrail-farm-plan-v1", "rev": 0, "updatedAt": "", "source": "calc", "rows": []}
+        try:
+            with open(fp_path, encoding="utf-8") as f:
+                d = json.load(f)
+            if isinstance(d, dict):
+                out = dict(d)
+                out.setdefault("ok", True)
+                out["exists"] = True
+                return out
+        except Exception:
+            pass
+        return {"ok": True, "exists": False, "schema": "starrail-farm-plan-v1", "rev": 0, "updatedAt": "", "source": "calc", "rows": []}
+
+    def _save_farm_plan(body: dict):
+        if not isinstance(body, dict) or not isinstance(body.get("rows"), list):
+            return None, "missing rows list"
+        with fp_lock:
+            prev = _load_farm_plan()
+            rev = int(prev.get("rev") or 0) + 1
+            record = {
+                "schema": body.get("schema") or "starrail-farm-plan-v1",
+                "rev": rev,
+                "updatedAt": body.get("updatedAt") or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "source": body.get("source") or "calc",
+                "rows": body.get("rows"),
+            }
+            for k, v in body.items():
+                if k not in ("ok", "exists", "schema", "rev", "updatedAt", "source", "rows"):
+                    record[k] = v
+            starrail_hub.atomic_write_json(fp_path, record)
+            return {"ok": True, "rev": rev, "count": len(record["rows"])}, None
+
+    bound_port = [port]
 
     def _safe_file(base_dir: str, rel: str):
         base_abs = os.path.abspath(base_dir)
@@ -703,48 +751,80 @@ def _start_local_server(port: int, ui_dir: str, data_web_dir: str, inv_path: str
         def _json(self, code, obj):
             self._send(code, json.dumps(obj, ensure_ascii=False))
 
+        def _check_write_security(self, require_json: bool = False):
+            """CONTRACT.md v2.3 §4.2：校验 Host、Origin 与 Content-Type 防 DNS Rebinding / CSRF。"""
+            bp = bound_port[0]
+            host = (self.headers.get("Host") or "").strip().lower()
+            allowed_hosts = {f"127.0.0.1:{bp}", f"localhost:{bp}", "127.0.0.1", "localhost"}
+            if host and host not in allowed_hosts:
+                return 403, "forbidden host"
+            origin = (self.headers.get("Origin") or "").strip().lower()
+            if origin:
+                allowed_origins = {
+                    f"http://127.0.0.1:{bp}", f"http://localhost:{bp}",
+                    "http://127.0.0.1:8730", "http://localhost:8730",
+                }
+                if origin not in allowed_origins:
+                    return 403, "forbidden origin"
+            if self.headers.get("X-SR-Request") != "1":
+                return 403, "missing X-SR-Request"
+            if require_json:
+                length = int(self.headers.get("Content-Length") or 0)
+                ctype = (self.headers.get("Content-Type") or "").lower()
+                if length > 0 and "application/json" not in ctype:
+                    return 415, "Content-Type must be application/json"
+            return None, None
+
         def do_DELETE(self):
             path = urllib.parse.urlparse(self.path).path
+            err_code, err_msg = self._check_write_security(require_json=False)
+            if err_code:
+                return self._json(err_code, {"ok": False, "error": err_msg})
             if path == "/api/inventory":
-                if self.headers.get("X-SR-Request") != "1":
-                    return self._json(403, {"ok": False, "error": "missing X-SR-Request"})
                 return self._json(200, _clear_inv())
             return self._json(404, {"ok": False, "error": "not found"})
 
         def do_GET(self):
             path = urllib.parse.urlparse(self.path).path
-            if path == "/api/status":
+            if path in ("/api/status", "/api/hub/status"):
                 with inv_lock:
                     inv = _load_inv()
+                active_data = shared_data_dir if (shared_data_dir and os.path.isdir(shared_data_dir)) else data_web_dir
+                packs = starrail_hub.get_core_pack_status(active_data)
                 return self._json(200, {
                     "ok": True,
                     "server": "calc_app.py",
                     "version": APP_VERSION,
                     "dataRoot": hub_root,
+                    "dataDir": active_data,
+                    "packs": packs,
                     "inventoryRev": inv.get("rev", 0),
                     "inventoryCount": inv.get("count", 0),
                 })
             if path == "/api/inventory":
                 with inv_lock:
                     return self._json(200, _load_inv())
+            if path == "/api/farm-plan":
+                with fp_lock:
+                    return self._json(200, _load_farm_plan())
             if path == "/favicon.ico":
                 return self._send(204, b"", "image/x-icon")
 
             rel = urllib.parse.unquote(path.lstrip("/")) or "index.html"
             # 计算器自有前端入口禁止回退到宿主 data_web_dir（避免误展示图鉴页面）
-            calc_own_files = {"index.html", "calc.js", "calc.css"}
+            calc_own_files = {"index.html", "base.css", "calc.css", "calc.js", "trace.js"}
             if rel.lower() in calc_own_files:
                 full = _safe_file(ui_dir, rel)
             else:
                 full = (
                     _safe_file(ui_dir, rel)
-                    or (data_web_dir and _safe_file(data_web_dir, rel))
                     or (shared_data_dir and _safe_file(shared_data_dir, rel))
+                    or (data_web_dir and _safe_file(data_web_dir, rel))
                 )
             if not full and rel.lower() not in calc_own_files and magicdata_url:
                 try:
                     remote = f"{magicdata_url}/{urllib.parse.quote(rel, safe='/')}"
-                    with urllib.request.urlopen(remote, timeout=2.5) as resp:
+                    with _LOCAL_OPENER.open(remote, timeout=2.5) as resp:
                         raw = resp.read()
                         ctype = resp.headers.get("Content-Type") or MIME.get(os.path.splitext(rel)[1].lower(), "application/octet-stream")
                         ext = os.path.splitext(rel)[1].lower()
@@ -761,8 +841,9 @@ def _start_local_server(port: int, ui_dir: str, data_web_dir: str, inv_path: str
 
         def do_POST(self):
             path = urllib.parse.urlparse(self.path).path
-            if self.headers.get("X-SR-Request") != "1":
-                return self._json(403, {"ok": False, "error": "missing X-SR-Request"})
+            err_code, err_msg = self._check_write_security(require_json=True)
+            if err_code:
+                return self._json(err_code, {"ok": False, "error": err_msg})
             try:
                 length = int(self.headers.get("Content-Length") or 0)
                 body = json.loads(self.rfile.read(length).decode("utf-8") or "{}") if length > 0 else {}
@@ -773,6 +854,21 @@ def _start_local_server(port: int, ui_dir: str, data_web_dir: str, inv_path: str
                 return self._json(400, {"ok": False, "error": err}) if err else self._json(200, res)
             if path == "/api/inventory/clear":
                 return self._json(200, _clear_inv())
+            if path == "/api/farm-plan":
+                res, err = _save_farm_plan(body)
+                return self._json(400, {"ok": False, "error": err}) if err else self._json(200, res)
+            if path == "/api/hub/data-root":
+                chosen = ""
+                if body.get("pick"):
+                    chosen = _prompt_first_run_data_root(hub_root or starrail_hub.default_suggested_root(APP_DIR))
+                    if not chosen:
+                        return self._json(200, {"ok": True, "cancelled": True})
+                else:
+                    raw_root = str(body.get("dataRoot") or "").strip()
+                    if not raw_root:
+                        return self._json(400, {"ok": False, "error": "missing dataRoot"})
+                    chosen = starrail_hub.save_bootstrap(raw_root)
+                return self._json(200, {"ok": True, "dataRoot": chosen})
             if path == "/api/push":
                 win = win_ref[0]
                 if win is not None:
@@ -790,6 +886,7 @@ def _start_local_server(port: int, ui_dir: str, data_web_dir: str, inv_path: str
     for p in range(port, port + 10):
         try:
             httpd = Srv(("127.0.0.1", p), CalcHandler)
+            bound_port[0] = p
             return httpd, p
         except OSError:
             continue
@@ -859,9 +956,20 @@ def main(argv=None) -> int:
         _write_runtime_info(port)
         starrail_hub.register_service(APP_ID, f"http://127.0.0.1:{port}", version=APP_VERSION, root=hub_root)
         _log_event(hub_root, "INFO", f"started headless v{APP_VERSION} on 127.0.0.1:{port}")
+        stop_ev = threading.Event()
+        def _on_sig(signum, frame):
+            stop_ev.set()
+        for sig_name in ("SIGINT", "SIGTERM"):
+            sig_obj = getattr(signal, sig_name, None)
+            if sig_obj is not None:
+                try:
+                    signal.signal(sig_obj, _on_sig)
+                except Exception:
+                    pass
         try:
-            while True:
-                time.sleep(1.0)
+            while not stop_ev.is_set():
+                stop_ev.wait(0.5)
+            return 0
         except KeyboardInterrupt:
             return 0
         finally:
@@ -960,7 +1068,7 @@ def main(argv=None) -> int:
 
     def _smoke(w):
         try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/status", timeout=5) as r:
+            with _LOCAL_OPENER.open(f"http://127.0.0.1:{port}/api/status", timeout=5) as r:
                 if r.status != 200:
                     smoke_ok[0] = False
             time.sleep(1.2)

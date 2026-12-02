@@ -114,9 +114,9 @@
       const rawStam = isStaminaOnly ? raw : (raw.stamina && typeof raw.stamina === 'object' ? raw.stamina : (raw.stamina === null ? null : base.stamina));
       let stamina = null;
       if (rawStam && typeof rawStam === 'object') {
-        const power = Math.max(0, Number(rawStam.power) || 0);
-        const powerMax = Math.max(1, Number(rawStam.powerMax) || 300);
-        const reservedPower = Math.max(0, Number(rawStam.reservedPower) || 0);
+        const power = Math.max(0, Number(rawStam.power != null ? rawStam.power : rawStam.current) || 0);
+        const powerMax = Math.max(1, Number(rawStam.powerMax != null ? rawStam.powerMax : rawStam.max) || 300);
+        const reservedPower = Math.max(0, Number(rawStam.reservedPower != null ? rawStam.reservedPower : rawStam.reserve) || 0);
         const fuel = Math.max(0, Number(rawStam.fuel) || 0);
         const fuelPowerValue = Math.max(1, Number(rawStam.fuelPowerValue) || 60);
         const totalAvailablePower = Number.isFinite(Number(rawStam.totalAvailablePower))
@@ -350,6 +350,7 @@
             <button type="button" class="chip sm ocr-sync-btn" id="ocr-sync-btn" title="从本机服务拉取最新 StarRailOCR 背包与开拓力数据">
               <span class="sync-ico" aria-hidden="true">&#x21BB;</span><span class="sync-txt">刷新同步</span>
             </button>
+            ${isEmbedded ? '<button type="button" class="chip sm ghost-chip" id="ocr-open-info" title="计算口径说明">i</button>' : ''}
             ${isEmbedded ? '<button type="button" class="chip sm ghost-chip" id="ocr-open-settings" title="设置与状态">&#x2699;</button>' : ''}
           </div>
         </div>`;
@@ -388,6 +389,8 @@
       const syncBtn = root.querySelector('#ocr-sync-btn');
       if (syncBtn) syncBtn.onclick = () => triggerManualSync(syncBtn);
 
+      const embInfoBtn = root.querySelector('#ocr-open-info');
+      if (embInfoBtn) embInfoBtn.onclick = () => showToast('经验 1→80=580万；升级信用点=经验×0.1/0.5；5★遗器+15每件7.6万', 'info');
       const embSetBtn = root.querySelector('#ocr-open-settings');
       if (embSetBtn) embSetBtn.onclick = () => openSettingsModal();
 
@@ -444,9 +447,16 @@
       const needStam = t ? (t.stamina || 0) : 0;
       const sc = staminaCreditInfo(needStam);
       const srv = state.serverStatus;
-      const ver = (srv && srv.version) ? `v${srv.version}` : 'v1.3.1';
+      const ver = (srv && srv.version) ? `v${srv.version}` : 'v1.4.0';
       const dataRoot = (srv && srv.dataRoot) ? srv.dataRoot : '未连接到本机服务';
       const srvOnline = !!(srv && srv.ok);
+      const packs = (srv && srv.packs) || null;
+      const packSummary = packs
+        ? ['core-meta', 'icons-common', 'art-hd'].map(k => {
+          const ok = k === 'core-meta' ? packs.coreMeta : (k === 'icons-common' ? packs.iconsCommon : packs.artHd);
+          return `${k}${ok ? ' ✓' : ' —'}`;
+        }).join(' · ')
+        : '—';
       const curRates = (planBaseCache && planBaseCache.rates)
         || (typeof SRData !== 'undefined' && SRData.plan ? SRData.plan({ rates: readJSON(P_RATES, {}) }).rates : null);
       const hasCustomRates = Object.keys(readJSON(P_RATES, {}) || {}).length > 0;
@@ -545,10 +555,12 @@
             <div class="settings-sec">
               <div class="settings-sec-title">程序与服务信息</div>
               <div class="settings-kv">
-                <div><span>当前版本</span><b>StarRail-Calc ${esc(ver)}</b></div>
+                <div><span>当前版本</span><b>StarRailCalc ${esc(ver)}</b></div>
                 <div><span>本机服务</span><b class="${srvOnline ? 'st-ok' : 'st-dim'}">${srvOnline ? '运行中（POST /api/inventory）' : '离线 / 静态模式'}</b></div>
+                <div><span>StarRailCore 分包</span><b class="mono">${esc(packSummary)}</b></div>
                 <div><span>数据目录</span><b class="mono">${esc(dataRoot)}</b></div>
               </div>
+              ${srvOnline ? '<div class="settings-acts"><button type="button" class="chip sm" id="set-pick-root">切换共享目录</button></div>' : ''}
             </div>
           </div>
         </div>`;
@@ -641,6 +653,25 @@
       };
       const clrBtn = calcSettings.querySelector('#set-clear-btn');
       if (clrBtn) clrBtn.onclick = () => { clearServerInventory(); };
+      const pickRootBtn = calcSettings.querySelector('#set-pick-root');
+      if (pickRootBtn) pickRootBtn.onclick = async () => {
+        pickRootBtn.disabled = true;
+        try {
+          const r = await fetch('/api/hub/data-root', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-SR-Request': '1' },
+            body: JSON.stringify({ pick: true }),
+          });
+          const j = await r.json();
+          if (j && j.ok && !j.cancelled) {
+            showToast('✓ 已切换共享目录，正在重新加载…', 'ok');
+            setTimeout(() => location.reload(), 600);
+          }
+        } catch (e) {
+          showToast('✕ 切换目录失败', 'err');
+        }
+        pickRootBtn.disabled = false;
+      };
     }
 
     function initTopbarPopovers() {
@@ -802,6 +833,8 @@
       const promoLvs = (D.meta && D.meta.promoLevels) || [20, 30, 40, 50, 60, 70];
       const showCharAsc = promoLvs.includes(cx) && cx < cy;
       const showLcAsc = promoLvs.includes(lx) && lx < ly;
+      const useHdArt = !(state.serverStatus && state.serverStatus.packs && state.serverStatus.packs.artHd === false);
+      const artSrc = (ent) => iconUrl(useHdArt ? (ent.preview || ent.icon) : (ent.icon || ent.preview));
       const charCard = `
         <div class="panel calc-slot calc-slot-char">
           <div class="slot-head">
@@ -814,7 +847,7 @@
           ${c ? `
             <div class="slot-entity" data-pick="char" title="点击更换角色">
               <div class="slot-art char-art r${c.rarity}">
-                <img src="${iconUrl(c.preview || c.icon)}" alt="${esc(c.name)}" onerror="this.src='${iconUrl(c.icon)}'">
+                <img src="${artSrc(c)}" alt="${esc(c.name)}" onerror="this.src='${iconUrl(c.icon)}'">
               </div>
               <div class="slot-info">
                 <div class="slot-name">${esc(c.name)}</div>
@@ -867,7 +900,7 @@
           ${lc ? `
             <div class="slot-entity" data-pick="lc" title="点击更换光锥">
               <div class="slot-art lc-art r${lc.rarity}">
-                <img src="${iconUrl(lc.preview || lc.icon)}" alt="${esc(lc.name)}" onerror="this.src='${iconUrl(lc.icon)}'">
+                <img src="${artSrc(lc)}" alt="${esc(lc.name)}" onerror="this.src='${iconUrl(lc.icon)}'">
               </div>
               <div class="slot-info">
                 <div class="slot-name">${esc(lc.name)}</div>
@@ -1754,7 +1787,10 @@
         ${enemyNote}
         <div class="plan-foot">
           <div class="plan-total">${totalsHtml(t)}</div>
-          <button class="chip" id="plan-clear">清空已填</button>
+          <div class="plan-foot-acts">
+            <button type="button" class="chip sm accent-chip" id="plan-export-runner" title="将当前缺口刷取计划写入 <dataRoot>/user/farm_plan.json，供 StarRailRunner 自动读取">同步刷本计划</button>
+            <button type="button" class="chip sm" id="plan-clear">清空已填</button>
+          </div>
         </div>
       </div>`;
     }
@@ -1921,6 +1957,49 @@
       if (clr) clr.onclick = () => {
         try { localStorage.removeItem(P_PLAN); } catch (e) { /* ignore */ }
         renderResultsOnly();
+      };
+      const expBtn = $('#plan-export-runner');
+      if (expBtn) expBtn.onclick = async () => {
+        if (!planBaseCache) return;
+        const owned = readPlanOwned();
+        const domainMap = {
+          'calyx-trace': 'calyx_crimson',
+          'calyx-exp-char': 'calyx_golden_exp',
+          'calyx-exp-lc': 'calyx_golden_lc',
+          'calyx-credits': 'calyx_golden_credits',
+          'stagnant': 'stagnant_shadow',
+          'echo': 'echo_of_war',
+        };
+        const outRows = [];
+        let prio = 1;
+        for (const r of planBaseCache.rows || []) {
+          if (r.kind === 'enemy' || r.kind === 'fate') continue;
+          const d = rowCalc(r, owned, planBaseCache.rates);
+          if (!d.runs || d.runs <= 0) continue;
+          const firstItem = (r.detailItems && r.detailItems[0]) ? String(r.detailItems[0].id || '') : '';
+          outRows.push({
+            domainType: domainMap[r.kind] || r.kind,
+            domainId: r.key,
+            label: r.label,
+            source: r.source || '',
+            itemId: firstItem,
+            runs: d.runs,
+            stamina: d.stamina || 0,
+            priority: prio++,
+          });
+        }
+        try {
+          const resp = await fetch('/api/farm-plan', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-SR-Request': '1' },
+            body: JSON.stringify({ schema: 'starrail-farm-plan-v1', source: 'calc', rows: outRows }),
+          });
+          const j = await resp.json();
+          if (j && j.ok) showToast(`✓ 已写入刷取计划（${outRows.length} 项）供 StarRailRunner 读取`, 'ok');
+          else showToast('✕ 写入刷取计划失败', 'err');
+        } catch (e) {
+          showToast('✕ 未连接到本机服务，无法写入刷取计划', 'err');
+        }
       };
     }
 

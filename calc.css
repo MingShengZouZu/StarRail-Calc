@@ -1524,9 +1524,56 @@ body #app {
  * v1.3.1 状态精简、信息/设置弹窗、图像居中修复与零抖动平缓动效
  * ===================================================================== */
 
-/* ---- 1. 稳定滚动条槽位：根治整页横向抖动 ---- */
+/* ---- 1. 稳定滚动条槽位与 Design System v1 对齐 ---- */
 html {
   scrollbar-gutter: stable;
+  overflow-x: clip;
+}
+::-webkit-scrollbar { width: 7px; height: 7px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background: rgba(228, 195, 120, .22);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover { background: rgba(228, 195, 120, .44); }
+
+body.desktop-frameless {
+  box-shadow: inset 0 0 0 1px rgba(228, 195, 120, .18);
+}
+body .topbar {
+  background: rgba(8, 11, 20, .86);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border-bottom: 1px solid var(--sr-line, rgba(228, 195, 120, .16));
+}
+.win-controls .win-btn {
+  width: 32px;
+  height: 28px;
+  border-radius: 6px;
+}
+.win-controls .win-btn.win-close:hover {
+  background: rgba(239, 111, 124, .85);
+  color: #fff;
+}
+.mod-placeholder .mod-card {
+  max-width: 560px;
+  margin: 48px auto;
+  padding: 20px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.mod-placeholder .mod-acts {
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+  }
 }
 
 /* ---- 2. 顶栏信息按钮 (i) 与设置按钮 (⚙) ---- */

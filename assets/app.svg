@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#171e32"/>
+      <stop offset="100%" stop-color="#090d18"/>
+    </linearGradient>
+    <linearGradient id="gold" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#f6e0a2"/>
+      <stop offset="55%" stop-color="#e4c378"/>
+      <stop offset="100%" stop-color="#c49a45"/>
+    </linearGradient>
+    <linearGradient id="tech" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#9cc4ff"/>
+      <stop offset="100%" stop-color="#6ea8fe"/>
+    </linearGradient>
+  </defs>
+  <!-- StarRailHub 统一圆角底板（22% 圆角 + 香槟金细描边） -->
+  <rect x="8" y="8" width="240" height="240" rx="54" fill="url(#bg)" stroke="#e4c378" stroke-width="5" stroke-opacity="0.72"/>
+  <rect x="18" y="18" width="220" height="220" rx="46" fill="none" stroke="#e4c378" stroke-width="1.5" stroke-opacity="0.22"/>
+  <!-- 计算器终端外框 -->
+  <rect x="54" y="46" width="148" height="164" rx="22" fill="#0e1320" stroke="url(#gold)" stroke-width="4"/>
+  <!-- 顶部数值屏 -->
+  <rect x="72" y="64" width="112" height="36" rx="10" fill="#171e32" stroke="#6ea8fe" stroke-width="2.5" stroke-opacity="0.7"/>
+  <!-- 屏内四芒星与数据条 -->
+  <path d="M92 73 L95 80 L102 82 L95 84 L92 91 L89 84 L82 82 L89 80 Z" fill="url(#gold)"/>
+  <rect x="112" y="77" width="56" height="4.5" rx="2.25" fill="url(#tech)" fill-opacity="0.92"/>
+  <rect x="128" y="86" width="40" height="4" rx="2" fill="#e4c378" fill-opacity="0.65"/>
+  <!-- 按钮矩阵（3x3，右下角等号为香槟金主操作键） -->
+  <rect x="74" y="114" width="28" height="22" rx="6" fill="#1b2339" stroke="#e4c378" stroke-width="1.8" stroke-opacity="0.45"/>
+  <rect x="114" y="114" width="28" height="22" rx="6" fill="#1b2339" stroke="#e4c378" stroke-width="1.8" stroke-opacity="0.45"/>
+  <rect x="154" y="114" width="28" height="22" rx="6" fill="#1b2339" stroke="#6ea8fe" stroke-width="1.8" stroke-opacity="0.65"/>
+  <rect x="74" y="145" width="28" height="22" rx="6" fill="#1b2339" stroke="#e4c378" stroke-width="1.8" stroke-opacity="0.45"/>
+  <rect x="114" y="145" width="28" height="22" rx="6" fill="#1b2339" stroke="#e4c378" stroke-width="1.8" stroke-opacity="0.45"/>
+  <rect x="74" y="176" width="28" height="20" rx="6" fill="#1b2339" stroke="#e4c378" stroke-width="1.8" stroke-opacity="0.45"/>
+  <rect x="114" y="176" width="28" height="20" rx="6" fill="#1b2339" stroke="#e4c378" stroke-width="1.8" stroke-opacity="0.45"/>
+  <!-- 右下香槟金高光运算键 -->
+  <rect x="154" y="145" width="28" height="51" rx="7" fill="url(#gold)"/>
+  <rect x="161" y="165" width="14" height="3.5" rx="1.75" fill="#14120c"/>
+  <rect x="161" y="173" width="14" height="3.5" rx="1.75" fill="#14120c"/>
+</svg>
