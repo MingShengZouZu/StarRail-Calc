@@ -1,8 +1,8 @@
 {
   "id": "calc",
   "name": "StarRailCalc（养成计算器）",
-  "version": "1.4.0",
-  "description": "《崩坏：星穹铁道》独立养成计算与刷取规划工作台：遵循 StarRailHub v2.3 规范，共享 StarRailCore 底库，支持角色/光锥/遗器/行迹核算与 StarRailOCR、StarRailRunner 联动。",
+  "version": "1.4.1",
+  "description": "《崩坏：星穹铁道》独立养成计算与刷取规划工作台：遵循 StarRailHub CONTRACT.md 规范，共享 StarRailCore 底库，支持角色/光锥/遗器/行迹核算与 StarRailOCR、StarRailRunner 联动。",
   "repo": "MingShengZouZu/StarRailCalc",
   "type": "standalone-app",
   "supportsEmbed": true,
