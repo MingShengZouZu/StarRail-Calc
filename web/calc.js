@@ -447,7 +447,7 @@
       const needStam = t ? (t.stamina || 0) : 0;
       const sc = staminaCreditInfo(needStam);
       const srv = state.serverStatus;
-      const ver = (srv && srv.version) ? `v${srv.version}` : 'v1.4.1';
+      const ver = (srv && srv.version) ? `v${srv.version}` : 'v1.4.2';
       const dataRoot = (srv && srv.dataRoot) ? srv.dataRoot : '未连接到本机服务';
       const srvOnline = !!(srv && srv.ok);
       const isEmbedded = document.documentElement.classList.contains('sr-embedded') || !!(srv && srv.embedded);
