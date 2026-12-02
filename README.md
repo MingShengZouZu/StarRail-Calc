@@ -10,7 +10,7 @@
 
 [![Release](https://img.shields.io/github/v/release/MingShengZouZu/StarRailCalc?style=flat-square&color=e4c378&label=Release)](https://github.com/MingShengZouZu/StarRailCalc/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-6ea8fe?style=flat-square)](https://github.com/MingShengZouZu/StarRailCalc/releases/latest)
-[![Contract](https://img.shields.io/badge/CONTRACT-v2.5-e4c378?style=flat-square)](https://github.com/MingShengZouZu/StarRailCore/blob/main/docs/CONTRACT.md)
+[![Contract](https://img.shields.io/badge/CONTRACT-v2.5.1-e4c378?style=flat-square)](https://github.com/MingShengZouZu/StarRailCore/blob/main/docs/CONTRACT.md)
 [![License](https://img.shields.io/badge/License-MIT-8f9bb2?style=flat-square)](LICENSE)
 
 [界面预览](#1-界面预览) · [生态全家桶](#2-starrailhub-生态全家桶导航) · [核心功能与边界](#3-核心功能与解耦边界) · [快速开始](#4-快速开始普通用户) · [开发与打包](#5-目录结构与开发测试打包)

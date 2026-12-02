@@ -465,42 +465,27 @@
 
       let resCardsHtml = '';
       if (st) {
-        const pPct = Math.min(100, Math.round((st.power / Math.max(1, st.powerMax)) * 100));
         const isFull = st.power >= st.powerMax;
         const fuelPower = st.fuel * (st.fuelPowerValue || 60);
         const covPct = needStam > 0 ? Math.min(100, Math.round((sc.deduct / needStam) * 100)) : (sc.deduct > 0 ? 100 : 0);
+        const scanTip = `上次同步：${ocr.updatedAt ? fmtSyncTime(ocr.updatedAt) : '未知'} · 折合总可用开拓力 ${fmt(st.totalAvailablePower)}`;
         resCardsHtml = `
-          <div class="ocr-res-grid settings-res-grid">
-            <div class="ocr-res-card is-toggleable ${o.usePower ? 'is-checked' : ''} ${isFull ? 'is-full' : ''}" data-set-stam-card="usePower">
-              <div class="ocr-res-top">
-                <label><input type="checkbox" data-set-stam-opt="usePower" ${o.usePower ? 'checked' : ''}> 开拓力</label>
-                ${isFull ? '<span class="ocr-full-tag">已满</span>' : `<span>${pPct}%</span>`}
-              </div>
-              <div class="ocr-res-val">${fmt(st.power)}<small>/ ${fmt(st.powerMax)}</small></div>
-              <div class="ocr-prog ${isFull ? 'is-full' : ''}"><i style="width:${pPct}%"></i></div>
-            </div>
-            <div class="ocr-res-card is-toggleable ${o.useReserved ? 'is-checked' : ''}" data-set-stam-card="useReserved">
-              <div class="ocr-res-top">
-                <label><input type="checkbox" data-set-stam-opt="useReserved" ${o.useReserved ? 'checked' : ''}> 后备开拓力</label>
-                <span>上限 2,400</span>
-              </div>
-              <div class="ocr-res-val">${fmt(st.reservedPower)}</div>
-              <div class="ocr-prog"><i style="width:${Math.min(100, Math.round((st.reservedPower / 2400) * 100))}%"></i></div>
-            </div>
-            <div class="ocr-res-card is-toggleable ${o.useFuel ? 'is-checked' : ''}" data-set-stam-card="useFuel">
-              <div class="ocr-res-top">
-                <label><input type="checkbox" data-set-stam-opt="useFuel" ${o.useFuel ? 'checked' : ''}> 燃料</label>
-                <span>+${st.fuelPowerValue || 60}/个</span>
-              </div>
-              <div class="ocr-res-val">${fmt(st.fuel)}<small>= ${fmt(fuelPower)} 体力</small></div>
-            </div>
-            <div class="ocr-res-card">
-              <div class="ocr-res-top">
-                <span>星琼 · 总可用</span>
-                <span>合计 ${fmt(st.totalAvailablePower)}</span>
-              </div>
-              <div class="ocr-res-val jade">${fmt(st.stellarJade || 0)}<small>星琼</small></div>
-            </div>
+          <div class="sr-res-capsule-bar" title="${esc(scanTip)}">
+            <label class="sr-res-cap ${o.usePower ? 'is-on' : ''} ${isFull ? 'is-full' : ''}" data-set-stam-card="usePower">
+              <input type="checkbox" data-set-stam-opt="usePower" ${o.usePower ? 'checked' : ''}>
+              <span>开拓力</span><b>${fmt(st.power)}/${fmt(st.powerMax)}</b>
+            </label>
+            <label class="sr-res-cap ${o.useReserved ? 'is-on' : ''}" data-set-stam-card="useReserved">
+              <input type="checkbox" data-set-stam-opt="useReserved" ${o.useReserved ? 'checked' : ''}>
+              <span>后备</span><b>${fmt(st.reservedPower)}</b>
+            </label>
+            <label class="sr-res-cap ${o.useFuel ? 'is-on' : ''}" data-set-stam-card="useFuel" title="折合 +${fmt(fuelPower)} 开拓力">
+              <input type="checkbox" data-set-stam-opt="useFuel" ${o.useFuel ? 'checked' : ''}>
+              <span>燃料</span><b>${fmt(st.fuel)}</b>
+            </label>
+            <span class="sr-res-cap is-static" title="${esc(scanTip)}">
+              <span>星琼</span><b class="jade">${fmt(st.stellarJade || 0)}</b>
+            </span>
           </div>
           ${needStam > 0 ? `
             <div class="ocr-cover settings-cover">
@@ -556,24 +541,45 @@
             </div>` : ''}
             <div class="settings-sec">
               <div class="settings-sec-head">
-                <span class="settings-sec-title">程序与底库维护</span>
-                ${upd && upd.hasUpdate ? `<span class="settings-sync-pill is-on">✦ 发现新版 v${esc(upd.latestVersion)}</span>` : ''}
+                <span class="settings-sec-title">更新与底库</span>
+                <span class="settings-sync-pill ${srvOnline ? 'is-on' : ''}">${srvOnline ? '本机服务在线' : '离线模式'}</span>
               </div>
-              <div class="settings-kv">
-                <div><span>当前版本</span><b>StarRailCalc ${esc(ver)}</b></div>
-                <div><span>本机服务</span><b class="${srvOnline ? 'st-ok' : 'st-dim'}">${srvOnline ? '运行中（POST /api/inventory）' : '离线 / 静态模式'}</b></div>
-                <div><span>StarRailCore 分包</span><b class="mono">${esc(packSummary)}</b></div>
-                <div><span>数据目录</span><b class="mono">${esc(dataRoot)}</b></div>
+              <div class="sr-upd-grid">
+                <div class="sr-upd-card">
+                  <div class="sr-upd-top">
+                    <b>StarRailCalc</b>
+                    <span class="sr-upd-ver">${esc(ver)}</span>
+                  </div>
+                  <div class="sr-upd-sub">
+                    ${isEmbedded
+                      ? '由 StarRailToolbox 内嵌托管，请由 Toolbox 统一更新'
+                      : (upd && upd.hasUpdate ? `发现新版本 v${esc(upd.latestVersion)}` : '桌面应用本体（支持轻量增量更新）')}
+                  </div>
+                  ${srvOnline && !isEmbedded ? `<div class="sr-upd-acts">
+                    <button type="button" class="chip sm" id="set-check-upd">检查更新</button>
+                    ${upd && upd.hasUpdate && upd.hasPatch ? `<button type="button" class="chip sm accent-chip" id="set-apply-upd">一键增量更新</button>` : ''}
+                    ${upd && upd.hasUpdate && !upd.hasPatch && upd.releaseUrl ? `<button type="button" class="chip sm accent-chip" id="set-open-rel" data-open-release="${esc(upd.releaseUrl)}">前往下载完整包</button>` : ''}
+                  </div>` : ''}
+                </div>
+                <div class="sr-upd-card">
+                  <div class="sr-upd-top">
+                    <b>StarRailCore 底库</b>
+                    <span class="sr-upd-ver">${esc((srv && srv.coreVersion) ? `v${srv.coreVersion}` : '共享底库')}</span>
+                  </div>
+                  <div class="sr-upd-badges">
+                    ${['core-meta', 'icons-common', 'art-hd'].map(k => {
+                      const ok = packs && (packs[k] || (k === 'core-meta' ? packs.coreMeta : (k === 'icons-common' ? packs.iconsCommon : packs.artHd)));
+                      return `<span class="sr-upd-badge ${ok ? 'is-ok' : ''}">${esc(k)}${ok ? ' ✓' : ''}</span>`;
+                    }).join('')}
+                  </div>
+                  <div class="sr-upd-path mono" title="${esc(dataRoot)}">${esc(dataRoot)}</div>
+                  ${srvOnline ? `<div class="sr-upd-acts">
+                    <button type="button" class="chip sm" id="set-sync-core">同步底库</button>
+                    <button type="button" class="chip sm" id="set-pick-root">切换目录</button>
+                  </div>` : ''}
+                </div>
               </div>
-              ${isEmbedded ? '<p class="hint settings-embed-note">当前处于 <b>StarRailToolbox</b> 内嵌模式，应用本体更新请由 StarRailToolbox 统一执行（避免内嵌标签页断连）。</p>' : ''}
-              ${srvOnline ? `<div class="settings-acts">
-                <button type="button" class="chip sm" id="set-pick-root">切换共享目录</button>
-                <button type="button" class="chip sm" id="set-sync-core">校验 / 同步底库</button>
-                ${!isEmbedded ? '<button type="button" class="chip sm" id="set-check-upd">检查更新</button>' : ''}
-                ${!isEmbedded && upd && upd.hasUpdate && upd.hasPatch ? `<button type="button" class="chip sm accent-chip" id="set-apply-upd">一键增量更新 v${esc(upd.latestVersion)}</button>` : ''}
-                ${!isEmbedded && upd && upd.hasUpdate && !upd.hasPatch && upd.releaseUrl ? `<a class="chip sm accent-chip" href="${esc(upd.releaseUrl)}" target="_blank" rel="noopener">前往下载完整包 v${esc(upd.latestVersion)}</a>` : ''}
-              </div>
-              <div id="set-task-host"></div>` : ''}
+              <div id="set-task-host"></div>
             </div>
           </div>
         </div>`;
@@ -746,6 +752,11 @@
 
       const applyUpdBtn = calcSettings.querySelector('#set-apply-upd');
       if (applyUpdBtn) applyUpdBtn.onclick = () => startTaskWithPoll('/api/app/update', {}, false);
+
+      const openRelBtn = calcSettings.querySelector('#set-open-rel');
+      if (openRelBtn && window.__SR_TASK_UI__) {
+        openRelBtn.onclick = () => window.__SR_TASK_UI__.openReleaseUrl(openRelBtn.dataset.openRelease);
+      }
     }
 
     // §5.4 后台非阻塞版本检查（延迟 1.8s，不阻塞首屏渲染；有新版时顶栏亮星轨金点）

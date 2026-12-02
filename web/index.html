@@ -120,6 +120,20 @@ if(new URLSearchParams(location.search).get('embedded')==='1'||window.self!==win
   window.__SR_TASK_UI__ = {
     fmtBytes,
     fmtSpeed,
+    async openReleaseUrl(url) {
+      const target = String(url || '').trim();
+      try {
+        const r = await fetch('/api/app/open-release', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-SR-Request': '1' },
+          body: JSON.stringify({ url: target }),
+        });
+        const j = await r.json();
+        return !!(j && j.ok);
+      } catch (e) {
+        return false;
+      }
+    },
     renderProgressHtml(p) {
       if (!p || p.stage === 'idle') return '';
       const stage = p.stage || 'connecting';
@@ -147,7 +161,7 @@ if(new URLSearchParams(location.search).get('embedded')==='1'||window.self!==win
             <div class="sr-dl-btns">
               ${!p.done ? '<button type="button" class="chip sm ghost-chip" data-dl-cancel>取消</button>' : ''}
               ${stage === 'error' ? '<button type="button" class="chip sm accent-chip" data-dl-retry>切换镜像重试</button>' : ''}
-              ${p.needFullRelease && p.releaseUrl ? `<a class="chip sm accent-chip" href="${esc(p.releaseUrl)}" target="_blank" rel="noopener">前往下载完整包</a>` : ''}
+              ${p.needFullRelease && p.releaseUrl ? `<button type="button" class="chip sm accent-chip" data-open-release="${esc(p.releaseUrl)}">前往下载完整包</button>` : ''}
               ${p.needRestart ? '<button type="button" class="chip sm accent-chip" data-dl-reload>刷新生效</button>' : ''}
             </div>
           </div>
@@ -171,6 +185,8 @@ if(new URLSearchParams(location.search).get('embedded')==='1'||window.self!==win
         };
         const bRetry = hostEl.querySelector('[data-dl-retry]');
         if (bRetry && onRetry) bRetry.onclick = () => onRetry(lastMirror);
+        const bOpen = hostEl.querySelector('[data-open-release]');
+        if (bOpen) bOpen.onclick = () => window.__SR_TASK_UI__.openReleaseUrl(bOpen.dataset.openRelease);
         const bReload = hostEl.querySelector('[data-dl-reload]');
         if (bReload) bReload.onclick = () => location.reload();
       };

@@ -24,6 +24,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -841,6 +842,15 @@ def _start_local_server(port: int, ui_dir: str, data_web_dir: str, inv_path: str
                 cur_data = rt["data_web_dir"]
                 active_data = cur_shared if (cur_shared and os.path.isdir(cur_shared)) else cur_data
                 packs = starrail_hub.get_core_pack_status(active_data)
+                core_ver = ""
+                if active_data:
+                    mf_path = os.path.join(active_data, "manifest.json")
+                    if os.path.isfile(mf_path):
+                        try:
+                            with open(mf_path, "r", encoding="utf-8") as mf:
+                                core_ver = str((json.load(mf) or {}).get("version") or "")
+                        except Exception:
+                            core_ver = ""
                 needs_boot = starrail_hub.needs_bootstrap() or not cur_hub
                 needs_core = not (packs.get("core-meta") and packs.get("icons-common"))
                 return self._json(200, {
@@ -853,6 +863,7 @@ def _start_local_server(port: int, ui_dir: str, data_web_dir: str, inv_path: str
                     "port": bound_port[0],
                     "dataRoot": cur_hub,
                     "dataDir": active_data,
+                    "coreVersion": core_ver,
                     "suggestedRoot": starrail_hub.default_suggested_root(APP_DIR),
                     "requires": list(updater.DEFAULT_REQUIRES),
                     "packs": packs,
@@ -968,6 +979,15 @@ def _start_local_server(port: int, ui_dir: str, data_web_dir: str, inv_path: str
                     skip_mirrors=body.get("skipMirrors") if isinstance(body.get("skipMirrors"), list) else None,
                 )
                 return self._json(200 if ok else 409, {"ok": ok, "message": msg})
+            if path == "/api/app/open-release":
+                raw_url = str(body.get("url") or f"https://github.com/{updater.APP_REPO}/releases/latest").strip()
+                if not raw_url.startswith("https://github.com/MingShengZouZu/"):
+                    return self._json(400, {"ok": False, "error": "仅允许打开 StarRailHub 官方 GitHub 页面"})
+                try:
+                    webbrowser.open(raw_url)
+                    return self._json(200, {"ok": True, "url": raw_url})
+                except Exception as exc:
+                    return self._json(500, {"ok": False, "error": f"打开浏览器失败：{exc}"})
             if path == "/api/push":
                 win = win_ref[0]
                 if win is not None:
