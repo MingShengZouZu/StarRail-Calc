@@ -447,13 +447,15 @@
       const needStam = t ? (t.stamina || 0) : 0;
       const sc = staminaCreditInfo(needStam);
       const srv = state.serverStatus;
-      const ver = (srv && srv.version) ? `v${srv.version}` : 'v1.4.0';
+      const ver = (srv && srv.version) ? `v${srv.version}` : 'v1.4.1';
       const dataRoot = (srv && srv.dataRoot) ? srv.dataRoot : '未连接到本机服务';
       const srvOnline = !!(srv && srv.ok);
+      const isEmbedded = document.documentElement.classList.contains('sr-embedded') || !!(srv && srv.embedded);
+      const upd = state.appUpdate || null;
       const packs = (srv && srv.packs) || null;
       const packSummary = packs
         ? ['core-meta', 'icons-common', 'art-hd'].map(k => {
-          const ok = k === 'core-meta' ? packs.coreMeta : (k === 'icons-common' ? packs.iconsCommon : packs.artHd);
+          const ok = packs[k] || (k === 'core-meta' ? packs.coreMeta : (k === 'icons-common' ? packs.iconsCommon : packs.artHd));
           return `${k}${ok ? ' ✓' : ' —'}`;
         }).join(' · ')
         : '—';
@@ -553,14 +555,25 @@
               </details>
             </div>` : ''}
             <div class="settings-sec">
-              <div class="settings-sec-title">程序与服务信息</div>
+              <div class="settings-sec-head">
+                <span class="settings-sec-title">程序与底库维护</span>
+                ${upd && upd.hasUpdate ? `<span class="settings-sync-pill is-on">✦ 发现新版 v${esc(upd.latestVersion)}</span>` : ''}
+              </div>
               <div class="settings-kv">
                 <div><span>当前版本</span><b>StarRailCalc ${esc(ver)}</b></div>
                 <div><span>本机服务</span><b class="${srvOnline ? 'st-ok' : 'st-dim'}">${srvOnline ? '运行中（POST /api/inventory）' : '离线 / 静态模式'}</b></div>
                 <div><span>StarRailCore 分包</span><b class="mono">${esc(packSummary)}</b></div>
                 <div><span>数据目录</span><b class="mono">${esc(dataRoot)}</b></div>
               </div>
-              ${srvOnline ? '<div class="settings-acts"><button type="button" class="chip sm" id="set-pick-root">切换共享目录</button></div>' : ''}
+              ${isEmbedded ? '<p class="hint settings-embed-note">当前处于 <b>StarRailToolbox</b> 内嵌模式，应用本体更新请由 StarRailToolbox 统一执行（避免内嵌标签页断连）。</p>' : ''}
+              ${srvOnline ? `<div class="settings-acts">
+                <button type="button" class="chip sm" id="set-pick-root">切换共享目录</button>
+                <button type="button" class="chip sm" id="set-sync-core">校验 / 同步底库</button>
+                ${!isEmbedded ? '<button type="button" class="chip sm" id="set-check-upd">检查更新</button>' : ''}
+                ${!isEmbedded && upd && upd.hasUpdate && upd.hasPatch ? `<button type="button" class="chip sm accent-chip" id="set-apply-upd">一键增量更新 v${esc(upd.latestVersion)}</button>` : ''}
+                ${!isEmbedded && upd && upd.hasUpdate && !upd.hasPatch && upd.releaseUrl ? `<a class="chip sm accent-chip" href="${esc(upd.releaseUrl)}" target="_blank" rel="noopener">前往下载完整包 v${esc(upd.latestVersion)}</a>` : ''}
+              </div>
+              <div id="set-task-host"></div>` : ''}
             </div>
           </div>
         </div>`;
@@ -672,6 +685,83 @@
         }
         pickRootBtn.disabled = false;
       };
+
+      const taskHost = calcSettings.querySelector('#set-task-host');
+      const startTaskWithPoll = async (endpoint, payload, onSuccessReload) => {
+        if (!window.__SR_TASK_UI__) return;
+        try {
+          const r = await fetch(endpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-SR-Request': '1' },
+            body: JSON.stringify(payload || {}),
+          });
+          const j = await r.json();
+          if (!j || !j.ok) {
+            showToast('✕ ' + ((j && (j.error || j.message)) || '任务启动失败'), 'err');
+            return;
+          }
+          if (state._stopTaskPoll) state._stopTaskPoll();
+          const skipped = Array.isArray(payload && payload.skipMirrors) ? [...payload.skipMirrors] : [];
+          state._stopTaskPoll = window.__SR_TASK_UI__.pollTask(taskHost, {
+            onRetry: (m) => {
+              if (m && !skipped.includes(m)) skipped.push(m);
+              startTaskWithPoll(endpoint, { ...(payload || {}), skipMirrors: skipped }, onSuccessReload);
+            },
+            onDone: (p) => {
+              if (p && p.stage === 'done' && !p.error) {
+                fetchServerStatus().then(() => { if (state.settingsOpen) renderSettingsModal(); });
+                showToast('✓ ' + (p.stageLabel || '操作已完成'), 'ok');
+                if (onSuccessReload && !p.needFullRelease) setTimeout(() => location.reload(), 900);
+              }
+            },
+          });
+        } catch (e) {
+          showToast('✕ 请求失败：' + (e.message || e), 'err');
+        }
+      };
+
+      const syncCoreBtn = calcSettings.querySelector('#set-sync-core');
+      if (syncCoreBtn) syncCoreBtn.onclick = () => startTaskWithPoll('/api/core/sync', {}, false);
+
+      const checkUpdBtn = calcSettings.querySelector('#set-check-upd');
+      if (checkUpdBtn) checkUpdBtn.onclick = async () => {
+        checkUpdBtn.disabled = true;
+        checkUpdBtn.textContent = '检查中…';
+        try {
+          const r = await fetch('/api/app/check?force=1', { cache: 'no-store' });
+          const j = await r.json();
+          if (j && j.ok) {
+            state.appUpdate = j;
+            if (btnCalcSettings) btnCalcSettings.classList.toggle('has-update', !!j.hasUpdate);
+            showToast(j.hasUpdate ? `✦ 发现新版本 v${j.latestVersion}` : `✓ 当前已是最新版本 v${j.currentVersion}`, 'ok');
+            renderSettingsModal();
+          } else {
+            showToast('✕ ' + ((j && j.error) || '检查更新失败'), 'err');
+          }
+        } catch (e) {
+          showToast('✕ 检查更新失败', 'err');
+        }
+        checkUpdBtn.disabled = false;
+      };
+
+      const applyUpdBtn = calcSettings.querySelector('#set-apply-upd');
+      if (applyUpdBtn) applyUpdBtn.onclick = () => startTaskWithPoll('/api/app/update', {}, false);
+    }
+
+    // §5.4 后台非阻塞版本检查（延迟 1.8s，不阻塞首屏渲染；有新版时顶栏亮星轨金点）
+    if (typeof fetch === 'function' && /^https?:$/i.test(location.protocol || '')) {
+      setTimeout(() => {
+        fetch('/api/app/check', { cache: 'no-store' })
+          .then(r => r.json())
+          .then(j => {
+            if (j && j.ok) {
+              state.appUpdate = j;
+              if (btnCalcSettings) btnCalcSettings.classList.toggle('has-update', !!j.hasUpdate);
+              if (state.settingsOpen) renderSettingsModal();
+            }
+          })
+          .catch(() => {});
+      }, 1800);
     }
 
     function initTopbarPopovers() {

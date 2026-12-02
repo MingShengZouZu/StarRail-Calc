@@ -10,7 +10,7 @@
 
 [![Release](https://img.shields.io/github/v/release/MingShengZouZu/StarRailCalc?style=flat-square&color=e4c378&label=Release)](https://github.com/MingShengZouZu/StarRailCalc/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-6ea8fe?style=flat-square)](https://github.com/MingShengZouZu/StarRailCalc/releases/latest)
-[![Contract](https://img.shields.io/badge/CONTRACT-v2.3.3-e4c378?style=flat-square)](https://github.com/MingShengZouZu/StarRailCore/blob/main/docs/CONTRACT.md)
+[![Contract](https://img.shields.io/badge/CONTRACT-v2.5-e4c378?style=flat-square)](https://github.com/MingShengZouZu/StarRailCore/blob/main/docs/CONTRACT.md)
 [![License](https://img.shields.io/badge/License-MIT-8f9bb2?style=flat-square)](LICENSE)
 
 [界面预览](#1-界面预览) · [生态全家桶](#2-starrailhub-生态全家桶导航) · [核心功能与边界](#3-核心功能与解耦边界) · [快速开始](#4-快速开始普通用户) · [开发与打包](#5-目录结构与开发测试打包)
@@ -101,12 +101,15 @@ StarRailCalc/
 │   ├── app.svg             # 家族同构矢量应用图标
 │   └── app.ico             # Windows 打包图标
 ├── docs/screenshots/       # 当前大版本界面预览截图
+├── scripts/
+│   ├── calc_app.py         # 独立桌面入口（pywebview + 安全本地 HTTP 服务 + 端口防冲突）
+│   ├── starrail_hub.py     # 轻 Hub 协议（bootstrap 定位 / 分包检测 / 原子读写 / 服务发现）
+│   └── updater.py          # 零重依赖底库按需同步器 + 轻量增量自更新与回滚引擎
+├── web/
+│   ├── index.html          # 独立前端壳页与 3 步星轨缺库引导页
+│   ├── base.css / calc.css # StarRailHub Design System v1（--sr-*）与自包含暗色样式
+│   └── trace.js / calc.js  # 内置行迹渲染器与养成计算器核心逻辑
 ├── AGENTS.md               # 生态开发铁律（指向 StarRailCore/docs/CONTRACT.md）
-├── calc_app.py             # 独立桌面入口（pywebview + 安全本地 HTTP 服务 + 首次引导）
-├── starrail_hub.py         # 轻 Hub 协议（bootstrap 定位 / 分包检测 / 原子读写 / 服务发现）
-├── index.html              # 独立前端壳页与缺包引导页
-├── base.css / calc.css     # StarRailHub Design System v1（--sr-*）与自包含暗色样式
-├── trace.js / calc.js      # 内置行迹渲染器与养成计算器核心逻辑
 ├── module.json             # 生态模块清单（requires: core-meta, icons-common）
 └── LICENSE                 # MIT 开源协议
 ```
@@ -114,16 +117,19 @@ StarRailCalc/
 ### 本地启动与接口速查
 ```powershell
 pip install pywebview
-python calc_app.py                     # 启动无边框独立桌面窗口（默认 127.0.0.1:8732）
-python calc_app.py --no-gui --port 8732  # 无窗口模式（供浏览器访问或 Toolbox 内嵌）
-python calc_app.py --smoke-test        # 自动化启动自检
+python scripts/calc_app.py                     # 启动无边框独立桌面窗口（默认 127.0.0.1:8732）
+python scripts/calc_app.py --no-gui --port 8732  # 无窗口模式（供浏览器访问或 Toolbox 内嵌）
+python scripts/calc_app.py --smoke-test        # 无头自动化启动自检
 python ../StarRailCore/scripts/check_repo_contract.py .  # 生态契约自动体检
 ```
 
 | 端点 | 方法 | 说明 |
 | :--- | :--- | :--- |
-| `/api/status`, `/api/hub/status` | `GET` | 探活、版本、`<dataRoot>`、`StarRailCore` 三层分包状态与库存版本 |
-| `/api/hub/data-root` | `POST` | 切换共享 `<dataRoot>`（支持后端原生目录选择弹窗，不依赖 `window.pywebview`） |
+| `/api/status`, `/api/hub/status` | `GET` | 标准探活（`ok/id/version/pid/embedded`）、`<dataRoot>`、`StarRailCore` 三层分包状态 |
+| `/api/hub/data-root` | `POST` | 切换共享 `<dataRoot>`（后端原生目录选择弹窗，不依赖 `window.pywebview`） |
+| `/api/core/sync`, `/api/core/cancel` | `POST` | 按 `requires` 自拉 `StarRailCore` 分包（增量合并 `manifest.json`）与取消 |
+| `/api/task/progress` | `GET` | 统一可视化下载/更新进度 JSON 状态机 |
+| `/api/app/check`, `/api/app/update` | `GET` / `POST` | 后台非阻塞版本检查与增量补丁自更新（含备份回滚与内嵌态避让） |
 | `/api/inventory` | `GET` / `POST` / `DELETE` | 读写共享 `user/inventory.json`（含 `stamina` 300 上限与前向无损扩展合并） |
 | `/api/farm-plan` | `GET` / `POST` | 读写共享 `user/farm_plan.json`（`starrail-farm-plan-v1`，供 `StarRailRunner` 消费） |
 | `/api/push` | `POST` | 接收 `{ char, lc, relic }` 无刷新预填养成对象并前置窗口 |
@@ -133,14 +139,14 @@ python ../StarRailCore/scripts/check_repo_contract.py .  # 生态契约自动体
 ### PyInstaller 打包命令（`--onedir`）
 ```powershell
 python -m PyInstaller --noconfirm --clean --onedir --noconsole --uac-admin `
-  --name StarRailCalc --icon "assets/app.ico" `
-  --add-data "index.html;calc_ui" --add-data "base.css;calc_ui" `
-  --add-data "calc.css;calc_ui" --add-data "calc.js;calc_ui" --add-data "trace.js;calc_ui" `
-  --add-data "assets/app.svg;calc_ui\assets" `
+  --name StarRailCalc --icon "assets/app.ico" --distpath "dist" `
+  --add-data "web/index.html;calc_ui" --add-data "web/base.css;calc_ui" `
+  --add-data "web/calc.css;calc_ui" --add-data "web/calc.js;calc_ui" --add-data "web/trace.js;calc_ui" `
+  --add-data "assets/app.svg;calc_ui\assets" --add-data "assets/app.ico;calc_ui\assets" `
   --exclude-module tkinter --exclude-module _tkinter --exclude-module setuptools `
   --exclude-module pkg_resources --exclude-module wheel --exclude-module unittest `
   --exclude-module pydoc --exclude-module doctest --exclude-module test `
-  calc_app.py
+  scripts/calc_app.py
 ```
 
 ---

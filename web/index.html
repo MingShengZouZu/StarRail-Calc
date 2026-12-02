@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>养成计算器 - StarRailCalc</title>
+<link rel="stylesheet" href="base.css">
+<link rel="stylesheet" href="calc.css">
+<style>
+html.sr-embedded header.topbar{display:none!important}
+html.sr-embedded main#app{padding-top:14px}
+</style>
+<script>
+if(new URLSearchParams(location.search).get('embedded')==='1'||window.self!==window.top){document.documentElement.classList.add('sr-embedded')}
+</script>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand pywebview-drag-region">
+    <img class="brand-logo" src="assets/app.svg" alt="" width="22" height="22">
+    <div class="brand-title">
+      <h1>StarRailCalc</h1>
+      <span class="topbar-sub">养成计算器</span>
+    </div>
+  </div>
+  <div class="topbar-drag pywebview-drag-region" aria-hidden="true"></div>
+  <div class="topbar-tools">
+    <div class="info-anchor" id="calc-info-anchor">
+      <button type="button" class="top-icon-btn" id="btn-calc-info" title="计算说明" aria-label="计算说明" aria-expanded="false">i</button>
+      <div class="calc-info-popover" id="calc-info-popover" role="tooltip" hidden></div>
+    </div>
+    <button type="button" class="top-icon-btn" id="btn-calc-settings" title="设置与状态" aria-label="设置与状态">&#x2699;</button>
+  </div>
+  <div class="win-controls" id="win-controls" hidden>
+    <button type="button" class="win-btn" id="win-min" title="最小化" aria-label="最小化">&#x2212;</button>
+    <button type="button" class="win-btn" id="win-max" title="最大化 / 还原" aria-label="最大化或还原">&#x25A1;</button>
+    <button type="button" class="win-btn win-close" id="win-close" title="关闭" aria-label="关闭">&#x2715;</button>
+  </div>
+</header>
+
+<main id="app">
+  <section id="calc">
+    <div id="calc-placeholder" class="mod-placeholder" hidden></div>
+
+    <div id="calc-workspace">
+      <div id="calc-ocr-host"></div>
+
+      <div class="calc-compat" hidden aria-hidden="true">
+        <input id="calc-char" list="char-list" autocomplete="off">
+        <input id="calc-cone" list="cone-list" autocomplete="off">
+        <input id="calc-from" type="number" min="1" max="80" step="1" value="1">
+        <input id="calc-from-range" type="range" min="1" max="80" step="1" value="1">
+        <input id="calc-to" type="number" min="1" max="80" step="1" value="80">
+        <input id="calc-to-range" type="range" min="1" max="80" step="1" value="80">
+      </div>
+
+      <div class="calc-slots" id="calc-slots"></div>
+      <p class="calc-warn hint" id="calc-warn"></p>
+
+      <div id="calc-trace-box" hidden></div>
+
+      <div id="calc-out"></div>
+    </div>
+  </section>
+
+  <div class="lc-modal calc-picker-modal" id="calc-picker" hidden role="dialog" aria-modal="true" aria-label="选择养成对象"></div>
+  <div class="lc-modal calc-settings-modal" id="calc-settings" hidden role="dialog" aria-modal="true" aria-label="设置与状态"></div>
+  <div class="calc-toast" id="calc-toast" role="status" aria-live="polite" aria-atomic="true"></div>
+</main>
+
+<datalist id="char-list"></datalist>
+<datalist id="cone-list"></datalist>
+
+<script src="data.js"></script>
+<script src="srdata.js"></script>
+<script src="trace.js"></script>
+<script src="calc.js"></script>
+<script>
+(() => {
+  const D = window.SR_DATA;
+  const $ = (s, r = document) => r.querySelector(s);
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+  const fmt = n => Number(n || 0).toLocaleString('en-US');
+  const star = n => '★'.repeat(n || 0);
+
+  // 独立桌面窗口控制（?desktop=1）
+  const isDesktop = new URLSearchParams(location.search).get('desktop') === '1';
+  if (isDesktop) {
+    document.body.classList.add('desktop-frameless');
+    const ctrls = $('#win-controls');
+    if (ctrls) ctrls.hidden = false;
+    const bMin = $('#win-min'), bMax = $('#win-max'), bCls = $('#win-close');
+    const toggleMax = async () => {
+      if (!window.pywebview || !window.pywebview.api) return;
+      const isMax = await window.pywebview.api.toggle_maximize();
+      if (bMax) bMax.innerHTML = isMax ? '&#x2750;' : '&#x25A1;';
+    };
+    if (bMin) bMin.onclick = () => window.pywebview && window.pywebview.api && window.pywebview.api.minimize();
+    if (bMax) bMax.onclick = toggleMax;
+    if (bCls) bCls.onclick = () => window.pywebview && window.pywebview.api && window.pywebview.api.close();
+    const dragBar = $('.topbar-drag');
+    if (dragBar) dragBar.ondblclick = toggleMax;
+  }
+
+  const fmtBytes = (b) => {
+    const n = Number(b || 0);
+    if (n >= 1048576) return `${(n / 1048576).toFixed(1)} MB`;
+    if (n >= 1024) return `${(n / 1024).toFixed(0)} KB`;
+    return `${n} B`;
+  };
+  const fmtSpeed = (bps) => {
+    const n = Number(bps || 0);
+    if (n <= 0) return '';
+    if (n >= 1048576) return `${(n / 1048576).toFixed(1)} MB/s`;
+    if (n >= 1024) return `${(n / 1024).toFixed(0)} KB/s`;
+    return `${n} B/s`;
+  };
+
+  // CONTRACT.md v2.5 §5.4 统一可视化下载进度组件（供缺库引导页与设置弹窗共用）
+  window.__SR_TASK_UI__ = {
+    fmtBytes,
+    fmtSpeed,
+    renderProgressHtml(p) {
+      if (!p || p.stage === 'idle') return '';
+      const stage = p.stage || 'connecting';
+      const isIndet = (stage === 'connecting' || stage === 'verifying' || stage === 'extracting' || (stage === 'downloading' && !(p.totalBytes > 0)));
+      const pct = Math.max(0, Math.min(100, Number(p.percent || 0)));
+      const pctText = (stage === 'done') ? '100%' : (isIndet ? '…' : `${pct.toFixed(1)}%`);
+      const sizeText = (p.totalBytes > 0)
+        ? `${fmtBytes(p.downloadedBytes)} / ${fmtBytes(p.totalBytes)}`
+        : (p.downloadedBytes > 0 ? fmtBytes(p.downloadedBytes) : '');
+      const spdText = fmtSpeed(p.speedBps);
+      const mirrorText = p.mirror ? `镜像：${p.mirror}` : '';
+      const metaParts = [sizeText, spdText, mirrorText].filter(Boolean);
+      const stateCls = stage === 'error' ? 'is-error' : (stage === 'done' ? 'is-done' : '');
+      return `
+        <div class="sr-dl-box ${stateCls}">
+          <div class="sr-dl-head">
+            <span class="sr-dl-label">${esc(p.stageLabel || '正在处理…')}</span>
+            <span class="sr-dl-pct">${esc(pctText)}</span>
+          </div>
+          <div class="sr-dl-track ${isIndet && stage !== 'done' && stage !== 'error' ? 'is-indet' : ''}">
+            <div class="sr-dl-fill" style="width:${stage === 'done' ? 100 : (isIndet ? 38 : pct)}%"></div>
+          </div>
+          <div class="sr-dl-meta">
+            <span>${esc(metaParts.join(' · ') || (stage === 'done' ? '已完成' : '准备中…'))}</span>
+            <div class="sr-dl-btns">
+              ${!p.done ? '<button type="button" class="chip sm ghost-chip" data-dl-cancel>取消</button>' : ''}
+              ${stage === 'error' ? '<button type="button" class="chip sm accent-chip" data-dl-retry>切换镜像重试</button>' : ''}
+              ${p.needFullRelease && p.releaseUrl ? `<a class="chip sm accent-chip" href="${esc(p.releaseUrl)}" target="_blank" rel="noopener">前往下载完整包</a>` : ''}
+              ${p.needRestart ? '<button type="button" class="chip sm accent-chip" data-dl-reload>刷新生效</button>' : ''}
+            </div>
+          </div>
+          ${p.error ? `<div class="sr-dl-err">${esc(p.error)}</div>` : ''}
+        </div>`;
+    },
+    pollTask(hostEl, { onDone, onRetry } = {}) {
+      let timer = null;
+      let lastMirror = '';
+      const stop = () => { if (timer) { clearInterval(timer); timer = null; } };
+      const bindBtns = () => {
+        if (!hostEl) return;
+        const bCancel = hostEl.querySelector('[data-dl-cancel]');
+        if (bCancel) bCancel.onclick = () => {
+          bCancel.disabled = true;
+          fetch('/api/core/cancel', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-SR-Request': '1' },
+            body: '{}',
+          }).catch(() => {});
+        };
+        const bRetry = hostEl.querySelector('[data-dl-retry]');
+        if (bRetry && onRetry) bRetry.onclick = () => onRetry(lastMirror);
+        const bReload = hostEl.querySelector('[data-dl-reload]');
+        if (bReload) bReload.onclick = () => location.reload();
+      };
+      const tick = async () => {
+        try {
+          const r = await fetch('/api/task/progress', { cache: 'no-store' });
+          const p = await r.json();
+          if (p && p.mirror) lastMirror = p.mirror;
+          if (hostEl) {
+            hostEl.innerHTML = window.__SR_TASK_UI__.renderProgressHtml(p);
+            bindBtns();
+          }
+          if (p && p.done) {
+            stop();
+            if (onDone) onDone(p);
+          }
+        } catch (e) { /* ignore transient */ }
+      };
+      tick();
+      timer = setInterval(tick, 250);
+      return stop;
+    },
+  };
+
+  if (!D) {
+    const ws = $('#calc-workspace'), ph = $('#calc-placeholder');
+    if (ws) ws.hidden = true;
+    if (ph) {
+      ph.hidden = false;
+      let curStatus = null;
+      let skippedMirrors = [];
+      let stopPoll = null;
+      const renderOnboarding = (st) => {
+        curStatus = st || curStatus || {};
+        const rootVal = curStatus.dataRoot || curStatus.suggestedRoot || 'D:\\StarRailHubData';
+        const packs = curStatus.packs || {};
+        const metaOk = !!(packs['core-meta'] || packs.coreMeta);
+        const iconsOk = !!(packs['icons-common'] || packs.iconsCommon);
+        ph.innerHTML = `<div class="panel sr-onboard-card">
+          <div class="sr-onboard-head">
+            <img src="assets/app.svg" alt="" width="44" height="44">
+            <div>
+              <h2>✦ StarRailCalc 首次初始化引导</h2>
+              <p class="mod-desc">独立运行模式：仅按需同步所需 <code>StarRailCore</code> 底库，无需预装其他工具。</p>
+            </div>
+          </div>
+
+          <div class="sr-onboard-step">
+            <div class="sr-step-title"><span class="sr-step-num">1</span>选择共享数据根目录 <code>&lt;dataRoot&gt;</code></div>
+            <div class="sr-root-row">
+              <input type="text" id="ob-root-input" class="sr-root-input" value="${esc(rootVal)}" placeholder="例如 D:\\StarRailHubData">
+              <button type="button" class="chip" id="btn-repick-root">选择目录…</button>
+            </div>
+            <p class="hint">仅在 C 盘保留约 100 字节门牌号 <code>bootstrap.json</code>，后续安装生态其他模块自动共享。</p>
+          </div>
+
+          <div class="sr-onboard-step">
+            <div class="sr-step-title"><span class="sr-step-num">2</span>按需同步 StarRailCore 基础分包（预计共 ~6.4 MB）</div>
+            <div class="sr-pack-list">
+              <div class="sr-pack-item">
+                <div><b>core-meta</b><span>角色 / 光锥 / 材料 / 遗器 / 行迹纯数据（~0.3 MB）</span></div>
+                <span class="sr-pack-tag ${metaOk ? 'is-ok' : ''}">${metaOk ? '✓ 已就绪' : '待下载'}</span>
+              </div>
+              <div class="sr-pack-item">
+                <div><b>icons-common</b><span>128×128 通用材料与角色图标（~6.1 MB）</span></div>
+                <span class="sr-pack-tag ${iconsOk ? 'is-ok' : ''}">${iconsOk ? '✓ 已就绪' : '待下载'}</span>
+              </div>
+            </div>
+            <div class="sr-onboard-acts">
+              <button type="button" class="chip accent-chip sr-primary-btn" id="btn-start-sync">✦ 一键下载并初始化</button>
+              <button type="button" class="chip" id="btn-reload-core">重新检测</button>
+            </div>
+          </div>
+
+          <div class="sr-onboard-step" id="ob-prog-wrap" hidden>
+            <div class="sr-step-title"><span class="sr-step-num">3</span>校验与解压落盘进度</div>
+            <div id="ob-prog-host"></div>
+          </div>
+
+          <p class="sr-onboard-foot">提示：你也可以随时安装 <b>StarRailToolbox</b> 统一管理全生态模块与底库更新。</p>
+        </div>`;
+
+        const rootInput = $('#ob-root-input');
+        const bPick = $('#btn-repick-root');
+        const bSync = $('#btn-start-sync');
+        const bRel = $('#btn-reload-core');
+        const progWrap = $('#ob-prog-wrap');
+        const progHost = $('#ob-prog-host');
+
+        if (bPick) bPick.onclick = async () => {
+          bPick.disabled = true;
+          try {
+            const r = await fetch('/api/hub/data-root', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', 'X-SR-Request': '1' },
+              body: JSON.stringify({ pick: true }),
+            });
+            const j = await r.json();
+            if (j && j.ok && !j.cancelled && j.dataRoot) {
+              if (rootInput) rootInput.value = j.dataRoot;
+              const sr = await fetch('/api/status', { cache: 'no-store' }).then(x => x.json()).catch(() => null);
+              if (sr && sr.packs && sr.packs['core-meta']) location.reload();
+              else renderOnboarding(sr || { ...curStatus, dataRoot: j.dataRoot, packs: j.packs });
+            }
+          } catch (e) { /* ignore */ }
+          bPick.disabled = false;
+        };
+
+        const launchSync = async (skipMirror) => {
+          if (skipMirror && !skippedMirrors.includes(skipMirror)) skippedMirrors.push(skipMirror);
+          const chosenRoot = (rootInput && rootInput.value.trim()) || rootVal;
+          if (bSync) bSync.disabled = true;
+          if (bPick) bPick.disabled = true;
+          if (progWrap) progWrap.hidden = false;
+          try {
+            const r = await fetch('/api/core/sync', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', 'X-SR-Request': '1' },
+              body: JSON.stringify({ dataRoot: chosenRoot, skipMirrors: skippedMirrors }),
+            });
+            const j = await r.json();
+            if (!j || !j.ok) {
+              if (progHost) progHost.innerHTML = `<div class="sr-dl-err">${esc((j && (j.error || j.message)) || '无法启动下载')}</div>`;
+              if (bSync) bSync.disabled = false;
+              if (bPick) bPick.disabled = false;
+              return;
+            }
+            if (stopPoll) stopPoll();
+            stopPoll = window.__SR_TASK_UI__.pollTask(progHost, {
+              onRetry: (m) => launchSync(m),
+              onDone: (p) => {
+                if (bSync) bSync.disabled = false;
+                if (bPick) bPick.disabled = false;
+                if (p && p.stage === 'done' && !p.error) {
+                  setTimeout(() => location.reload(), 650);
+                }
+              },
+            });
+          } catch (e) {
+            if (progHost) progHost.innerHTML = `<div class="sr-dl-err">连接本地服务失败：${esc(e.message || e)}</div>`;
+            if (bSync) bSync.disabled = false;
+            if (bPick) bPick.disabled = false;
+          }
+        };
+
+        if (bSync) bSync.onclick = () => { skippedMirrors = []; launchSync(''); };
+        if (bRel) bRel.onclick = () => location.reload();
+      };
+      renderOnboarding(null);
+      if (typeof fetch === 'function' && /^https?:$/i.test(location.protocol || '')) {
+        fetch('/api/status', { cache: 'no-store' }).then(r => r.json()).then(renderOnboarding).catch(() => {});
+      }
+    }
+    return;
+  }
+
+  const ICON = D.meta.iconBase;
+  const items = D.items || {};
+  const chars = D.characters || [];
+  const cones = D.lightCones || [];
+  const relics = D.relics || [];
+  const CURVES = D.curves;
+  const MAXLV = D.meta.maxLevel || 80;
+  const iconUrl = rel => rel ? (ICON + rel) : '';
+  window.SRIcons = {
+    credit: ICON + 'icon/item/2.png',
+    relicCrystal: ICON + 'icon/item/233.png',
+    relicFragment: ICON + 'icon/item/232.png',
+  };
+  const matChip = (id, n) => {
+    const it = items[id] || { name: id, rarity: 1, sources: [] };
+    const src = (it.sources || [])[0];
+    return `<span class="mchip r${it.rarity}" title="${esc(src ? src.text : '')}">
+      <img src="${iconUrl(it.icon)}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">
+      <span>${esc(it.name)}</span><b>×${fmt(n)}</b></span>`;
+  };
+  $('#char-list').innerHTML = chars.map(c => `<option value="${esc(c.name)}">${star(c.rarity)} ${esc(c.path)}</option>`).join('');
+  $('#cone-list').innerHTML = cones.map(c => `<option value="${esc(c.name)}">${star(c.rarity)}</option>`).join('');
+
+  if (typeof window.SRCalcView === 'undefined' || !window.SRCalcView.create) return;
+  const ctrl = window.SRCalcView.create({ D, chars, cones, items, relics, CURVES, MAXLV, $, fmt, esc, star, iconUrl, matChip });
+
+  const applyPush = (p) => {
+    if (!p) return;
+    if (p.char) ctrl.prefillChar(String(p.char));
+    if (p.lc) ctrl.prefillLightCone(String(p.lc));
+    if (p.relic) ctrl.prefillRelic(String(p.relic));
+    ctrl.render();
+  };
+  window.__SR_CALC_PUSH__ = applyPush;
+
+  const qs = new URLSearchParams(location.search);
+  if (qs.get('char') || qs.get('lc') || qs.get('relic')) {
+    applyPush({ char: qs.get('char'), lc: qs.get('lc'), relic: qs.get('relic') });
+  } else {
+    ctrl.render();
+  }
+})();
+</script>
+</body>
+</html>

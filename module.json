@@ -6,7 +6,7 @@
   "repo": "MingShengZouZu/StarRailCalc",
   "type": "standalone-app",
   "supportsEmbed": true,
-  "launcher": "calc_app.py",
+  "launcher": "scripts/calc_app.py",
   "exe": "StarRailCalc.exe",
   "icon": "assets/app.svg",
   "port": 8732,
@@ -19,14 +19,14 @@
     "stamina.scan"
   ],
   "entry": {
-    "html": "index.html",
+    "html": "web/index.html",
     "css": [
-      "base.css",
-      "calc.css"
+      "web/base.css",
+      "web/calc.css"
     ],
     "js": [
-      "trace.js",
-      "calc.js"
+      "web/trace.js",
+      "web/calc.js"
     ],
     "mount": "SRCalcView"
   }

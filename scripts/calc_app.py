@@ -26,11 +26,16 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
 import starrail_hub
+import updater
 
 APP_DIR = (os.path.dirname(os.path.abspath(sys.executable))
            if getattr(sys, "frozen", False)
-           else os.path.dirname(os.path.abspath(__file__)))
+           else os.path.dirname(_SCRIPT_DIR))
 
 APP_ID = "calc"
 APP_VERSION = "1.4.1"
@@ -132,6 +137,12 @@ def _log_event(hub_root: str, level: str, message: str):
     try:
         lp = starrail_hub.log_path(APP_ID, hub_root)
         os.makedirs(os.path.dirname(lp), exist_ok=True)
+        # §5.3 单文件上限 ≤ 2 MB 轮转
+        if os.path.isfile(lp) and os.path.getsize(lp) >= 2 * 1024 * 1024:
+            try:
+                os.replace(lp, lp + ".1")
+            except OSError:
+                pass
         ts = time.strftime("%Y-%m-%d %H:%M:%S")
         with open(lp, "a", encoding="utf-8") as f:
             f.write(f"[{ts}] [{level}] {message}\n")
@@ -375,24 +386,26 @@ def find_data_web_dir(cli_dir: str = "", hub_root: str = "") -> str:
 
 def _find_ui_dir(data_web_dir: str) -> str:
     """按优先级寻找计算器前端目录（含 index.html + calc.js）：
-    1. APP_DIR（独立解压目录）
-    2. APP_DIR/modules/calc（EXE 放在 MagicData 根目录时）
-    3. data_web_dir 同级 modules/calc
-    4. PyInstaller --onefile 内嵌的 calc_ui/ 兜底目录
+    1. APP_DIR/web（标准源码仓与绿色发行包布局）
+    2. APP_DIR（兼容旧版根布局）
+    3. PyInstaller 内嵌的 calc_ui/ 兜底目录
+    4. APP_DIR/modules/calc 或 data_web_dir 同级 modules/calc
     """
     candidates = [
+        os.path.join(APP_DIR, "web"),
         APP_DIR,
-        os.path.join(APP_DIR, "modules", "calc"),
     ]
-    parent = os.path.dirname(data_web_dir) if os.path.basename(data_web_dir).lower() == "web" else data_web_dir
-    candidates.append(os.path.join(parent, "modules", "calc"))
     meipass = getattr(sys, "_MEIPASS", "")
     if meipass:
         candidates.append(os.path.join(meipass, "calc_ui"))
+    candidates.append(os.path.join(APP_DIR, "modules", "calc"))
+    if data_web_dir:
+        parent = os.path.dirname(data_web_dir) if os.path.basename(data_web_dir).lower() == "web" else data_web_dir
+        candidates.append(os.path.join(parent, "modules", "calc"))
     for cand in candidates:
         if os.path.isfile(os.path.join(cand, "index.html")) and os.path.isfile(os.path.join(cand, "calc.js")):
             return cand
-    return APP_DIR
+    return os.path.join(APP_DIR, "web")
 
 
 def _profile_dir(hub_root: str = "") -> str:
@@ -579,10 +592,40 @@ def _find_python_with_webview():
 
 
 def _start_local_server(port: int, ui_dir: str, data_web_dir: str, inv_path: str, win_ref: list,
-                        hub_root: str = "", magicdata_url: str = ""):
+                        hub_root: str = "", magicdata_url: str = "", embedded: bool = False):
     inv_lock = threading.Lock()
     inv_rev = [0]
-    shared_data_dir = starrail_hub.data_dir(hub_root) if hub_root else ""
+    rt_lock = threading.Lock()
+    rt = {
+        "hub_root": hub_root or "",
+        "data_web_dir": data_web_dir or "",
+        "shared_data_dir": starrail_hub.data_dir(hub_root) if hub_root else "",
+        "inv_path": inv_path,
+        "fp_path": starrail_hub.farm_plan_path(hub_root) if hub_root else os.path.join(os.path.dirname(inv_path), "farm_plan.json"),
+    }
+
+    def _refresh_runtime(new_root: str = ""):
+        with rt_lock:
+            hr = new_root or rt["hub_root"] or starrail_hub.get_data_root()
+            if hr:
+                try:
+                    starrail_hub.ensure_layout(hr)
+                except Exception:
+                    pass
+                rt["hub_root"] = hr
+                rt["shared_data_dir"] = starrail_hub.data_dir(hr)
+                rt["inv_path"] = starrail_hub.inventory_path(hr)
+                rt["fp_path"] = starrail_hub.farm_plan_path(hr)
+                found = find_data_web_dir("", hr)
+                if found:
+                    rt["data_web_dir"] = found
+
+    update_mgr = updater.UpdateManager(
+        app_id=APP_ID,
+        app_version=APP_VERSION,
+        app_dir=APP_DIR,
+        on_core_synced=_refresh_runtime,
+    )
 
     _INV_CORE_KEYS = {
         "ok", "exists", "schema", "source", "updatedAt",
@@ -590,15 +633,16 @@ def _start_local_server(port: int, ui_dir: str, data_web_dir: str, inv_path: str
     }
 
     def _load_inv():
-        if not os.path.isfile(inv_path):
+        cur_inv = rt["inv_path"]
+        if not os.path.isfile(cur_inv):
             return {
-                "ok": True, "exists": False, "schema": "starrail-magicdata-inventory-v1",
+                "ok": True, "exists": False, "schema": "starrail-inventory-v1",
                 "source": "", "updatedAt": "", "receivedAt": "", "count": 0,
                 "items": {}, "stamina": None, "rev": inv_rev[0], "extraKeys": [],
             }
         try:
-            mtime = int(os.path.getmtime(inv_path))
-            with open(inv_path, encoding="utf-8") as f:
+            mtime = int(os.path.getmtime(cur_inv))
+            with open(cur_inv, encoding="utf-8") as f:
                 d = json.load(f)
             rev = max(inv_rev[0], int(d.get("rev") or 1), mtime % 1000000)
             inv_rev[0] = rev
@@ -606,7 +650,7 @@ def _start_local_server(port: int, ui_dir: str, data_web_dir: str, inv_path: str
             extras = {k: v for k, v in d.items() if k not in _INV_CORE_KEYS}
             out = {
                 "ok": True, "exists": True,
-                "schema": d.get("schema") or "starrail-magicdata-inventory-v1",
+                "schema": d.get("schema") or "starrail-inventory-v1",
                 "source": d.get("source") or "",
                 "updatedAt": d.get("updatedAt") or "",
                 "receivedAt": d.get("receivedAt") or "",
@@ -659,7 +703,7 @@ def _start_local_server(port: int, ui_dir: str, data_web_dir: str, inv_path: str
                 "rev": rev,
             }
             record.update(merged_extras)
-            starrail_hub.atomic_write_json(inv_path, record)
+            starrail_hub.atomic_write_json(rt["inv_path"], record)
             return {
                 "ok": True,
                 "count": len(items_map),
@@ -670,22 +714,23 @@ def _start_local_server(port: int, ui_dir: str, data_web_dir: str, inv_path: str
 
     def _clear_inv():
         with inv_lock:
-            if os.path.isfile(inv_path):
+            cur_inv = rt["inv_path"]
+            if os.path.isfile(cur_inv):
                 try:
-                    os.remove(inv_path)
+                    os.remove(cur_inv)
                 except OSError:
                     pass
             inv_rev[0] += 1
             return {"ok": True, "cleared": True, "rev": inv_rev[0]}
 
-    fp_path = starrail_hub.farm_plan_path(hub_root) if hub_root else os.path.join(os.path.dirname(inv_path), "farm_plan.json")
     fp_lock = threading.Lock()
 
     def _load_farm_plan():
-        if not os.path.isfile(fp_path):
+        cur_fp = rt["fp_path"]
+        if not os.path.isfile(cur_fp):
             return {"ok": True, "exists": False, "schema": "starrail-farm-plan-v1", "rev": 0, "updatedAt": "", "source": "calc", "rows": []}
         try:
-            with open(fp_path, encoding="utf-8") as f:
+            with open(cur_fp, encoding="utf-8") as f:
                 d = json.load(f)
             if isinstance(d, dict):
                 out = dict(d)
@@ -712,7 +757,7 @@ def _start_local_server(port: int, ui_dir: str, data_web_dir: str, inv_path: str
             for k, v in body.items():
                 if k not in ("ok", "exists", "schema", "rev", "updatedAt", "source", "rows"):
                     record[k] = v
-            starrail_hub.atomic_write_json(fp_path, record)
+            starrail_hub.atomic_write_json(rt["fp_path"], record)
             return {"ok": True, "rev": rev, "count": len(record["rows"])}, None
 
     bound_port = [port]
@@ -785,22 +830,42 @@ def _start_local_server(port: int, ui_dir: str, data_web_dir: str, inv_path: str
             return self._json(404, {"ok": False, "error": "not found"})
 
         def do_GET(self):
-            path = urllib.parse.urlparse(self.path).path
+            parsed = urllib.parse.urlparse(self.path)
+            path = parsed.path
+            qs = urllib.parse.parse_qs(parsed.query)
             if path in ("/api/status", "/api/hub/status"):
                 with inv_lock:
                     inv = _load_inv()
-                active_data = shared_data_dir if (shared_data_dir and os.path.isdir(shared_data_dir)) else data_web_dir
+                cur_hub = rt["hub_root"]
+                cur_shared = rt["shared_data_dir"]
+                cur_data = rt["data_web_dir"]
+                active_data = cur_shared if (cur_shared and os.path.isdir(cur_shared)) else cur_data
                 packs = starrail_hub.get_core_pack_status(active_data)
+                needs_boot = starrail_hub.needs_bootstrap() or not cur_hub
+                needs_core = not (packs.get("core-meta") and packs.get("icons-common"))
                 return self._json(200, {
                     "ok": True,
-                    "server": "calc_app.py",
+                    "id": APP_ID,
                     "version": APP_VERSION,
-                    "dataRoot": hub_root,
+                    "pid": os.getpid(),
+                    "embedded": bool(embedded),
+                    "server": "calc_app.py",
+                    "port": bound_port[0],
+                    "dataRoot": cur_hub,
                     "dataDir": active_data,
+                    "suggestedRoot": starrail_hub.default_suggested_root(APP_DIR),
+                    "requires": list(updater.DEFAULT_REQUIRES),
                     "packs": packs,
+                    "needsBootstrap": needs_boot,
+                    "needsCoreSync": needs_core,
                     "inventoryRev": inv.get("rev", 0),
                     "inventoryCount": inv.get("count", 0),
                 })
+            if path == "/api/task/progress":
+                return self._json(200, update_mgr.get_progress())
+            if path == "/api/app/check":
+                force = (qs.get("force") or ["0"])[0] in ("1", "true", "yes")
+                return self._json(200, update_mgr.check_app_update(rt["hub_root"], force=force))
             if path == "/api/inventory":
                 with inv_lock:
                     return self._json(200, _load_inv())
@@ -811,15 +876,17 @@ def _start_local_server(port: int, ui_dir: str, data_web_dir: str, inv_path: str
                 return self._send(204, b"", "image/x-icon")
 
             rel = urllib.parse.unquote(path.lstrip("/")) or "index.html"
-            # 计算器自有前端入口禁止回退到宿主 data_web_dir（避免误展示图鉴页面）
             calc_own_files = {"index.html", "base.css", "calc.css", "calc.js", "trace.js"}
+            cur_shared = rt["shared_data_dir"]
+            cur_data = rt["data_web_dir"]
             if rel.lower() in calc_own_files:
                 full = _safe_file(ui_dir, rel)
             else:
                 full = (
                     _safe_file(ui_dir, rel)
-                    or (shared_data_dir and _safe_file(shared_data_dir, rel))
-                    or (data_web_dir and _safe_file(data_web_dir, rel))
+                    or _safe_file(APP_DIR, rel)
+                    or (cur_shared and _safe_file(cur_shared, rel))
+                    or (cur_data and _safe_file(cur_data, rel))
                 )
             if not full and rel.lower() not in calc_own_files and magicdata_url:
                 try:
@@ -860,7 +927,7 @@ def _start_local_server(port: int, ui_dir: str, data_web_dir: str, inv_path: str
             if path == "/api/hub/data-root":
                 chosen = ""
                 if body.get("pick"):
-                    chosen = _prompt_first_run_data_root(hub_root or starrail_hub.default_suggested_root(APP_DIR))
+                    chosen = _prompt_first_run_data_root(rt["hub_root"] or starrail_hub.default_suggested_root(APP_DIR))
                     if not chosen:
                         return self._json(200, {"ok": True, "cancelled": True})
                 else:
@@ -868,7 +935,39 @@ def _start_local_server(port: int, ui_dir: str, data_web_dir: str, inv_path: str
                     if not raw_root:
                         return self._json(400, {"ok": False, "error": "missing dataRoot"})
                     chosen = starrail_hub.save_bootstrap(raw_root)
-                return self._json(200, {"ok": True, "dataRoot": chosen})
+                _refresh_runtime(chosen)
+                packs = starrail_hub.get_core_pack_status(rt["shared_data_dir"] or rt["data_web_dir"])
+                return self._json(200, {
+                    "ok": True,
+                    "dataRoot": chosen,
+                    "dataDir": rt["shared_data_dir"],
+                    "packs": packs,
+                })
+            if path == "/api/core/sync":
+                target_root = str(body.get("dataRoot") or "").strip()
+                if target_root:
+                    chosen = starrail_hub.save_bootstrap(target_root)
+                    _refresh_runtime(chosen)
+                elif not rt["hub_root"]:
+                    chosen = starrail_hub.save_bootstrap(starrail_hub.default_suggested_root(APP_DIR))
+                    _refresh_runtime(chosen)
+                ok, msg = update_mgr.start_core_sync(
+                    rt["hub_root"],
+                    force=bool(body.get("force")),
+                    skip_mirrors=body.get("skipMirrors") if isinstance(body.get("skipMirrors"), list) else None,
+                )
+                return self._json(200 if ok else 409, {"ok": ok, "message": msg, "dataRoot": rt["hub_root"]})
+            if path == "/api/core/cancel":
+                update_mgr.cancel()
+                return self._json(200, {"ok": True})
+            if path == "/api/app/update":
+                if embedded:
+                    return self._json(409, {"ok": False, "error": "当前处于 StarRailToolbox 内嵌模式，请由 Toolbox 统一更新"})
+                ok, msg = update_mgr.start_app_update(
+                    rt["hub_root"],
+                    skip_mirrors=body.get("skipMirrors") if isinstance(body.get("skipMirrors"), list) else None,
+                )
+                return self._json(200 if ok else 409, {"ok": ok, "message": msg})
             if path == "/api/push":
                 win = win_ref[0]
                 if win is not None:
@@ -883,14 +982,36 @@ def _start_local_server(port: int, ui_dir: str, data_web_dir: str, inv_path: str
                 return self._json(200, {"ok": True})
             return self._json(404, {"ok": False, "error": "unknown api"})
 
-    for p in range(port, port + 10):
+    # §5.3 端口占用与双开防闪退：优先绑定默认端口；冲突时探活识别自身实例或顺延空闲端口
+    try:
+        httpd = Srv(("127.0.0.1", port), CalcHandler)
+        bound_port[0] = port
+        return httpd, port
+    except OSError:
+        try:
+            with _LOCAL_OPENER.open(f"http://127.0.0.1:{port}/api/status", timeout=0.6) as r:
+                info = json.loads(r.read().decode("utf-8"))
+            if info.get("id") == APP_ID or info.get("server") == "calc_app.py":
+                if not embedded:
+                    _focus_existing_window(WINDOW_TITLE)
+                return "self_running", port
+        except Exception:
+            pass
+
+    for p in range(port + 1, port + 51):
         try:
             httpd = Srv(("127.0.0.1", p), CalcHandler)
             bound_port[0] = p
             return httpd, p
         except OSError:
             continue
-    return None, None
+    try:
+        httpd = Srv(("127.0.0.1", 0), CalcHandler)
+        actual_port = int(httpd.server_address[1])
+        bound_port[0] = actual_port
+        return httpd, actual_port
+    except OSError:
+        return None, None
 
 
 def main(argv=None) -> int:
@@ -917,13 +1038,9 @@ def main(argv=None) -> int:
         if not push_payload and _focus_existing_window(WINDOW_TITLE):
             return 0
 
-    # 首次启动引导：若尚未配置 StarRailHub 共享数据目录，先弹出原生引导窗让用户选择（烟雾测试/无窗口模式跳过）
-    if not args.smoke_test and not args.no_gui and starrail_hub.needs_bootstrap():
-        picked_root = _prompt_first_run_data_root()
-        if not picked_root:
-            return 0
-        hub_root = picked_root
-    elif hub_root:
+    # 若已有 hub_root 则确保目录骨架存在；未配置或缺少 StarRailCore 底库时不再阻断退出，
+    # 而是交由前端 3 步星轨居中引导页完成目录选择与按需底库同步（CONTRACT.md v2.5 §5.4）
+    if hub_root:
         try:
             starrail_hub.ensure_layout(hub_root)
         except Exception:
@@ -932,23 +1049,55 @@ def main(argv=None) -> int:
     live_md = starrail_hub.get_live_service("magicdata", hub_root)
     magicdata_url = str(live_md.get("url") or "").rstrip("/") if live_md else ""
     data_web_dir = find_data_web_dir(args.data_dir, hub_root)
-    if not data_web_dir and not magicdata_url:
-        _log_event(hub_root, "ERROR", "未检测到数据底库且无运行中的 MagicData 服务")
-        _notify_error(
-            "未检测到数据底库",
-            "StarRail-Calc 需要依赖 StarRail-MagicData 的游戏数据（data.js / srdata.js）。\n"
-            "请先安装或启动 StarRail-MagicData，或通过环境变量 STARRAIL_DATA_DIR 指定数据目录。",
-        )
-        return 1
+    ui_dir = _find_ui_dir(data_web_dir)
+    inv_path = _inventory_path(data_web_dir, hub_root)
 
-    if args.no_gui:
-        ui_dir = _find_ui_dir(data_web_dir)
-        inv_path = _inventory_path(data_web_dir, hub_root)
+    # §5.3 无头 --smoke-test 自检：校验本地路由、静态资源与标准 /api/status 探活字段后退出
+    if args.smoke_test:
         win_ref = [None]
         httpd, port = _start_local_server(
             args.port, ui_dir, data_web_dir, inv_path, win_ref,
-            hub_root=hub_root, magicdata_url=magicdata_url,
+            hub_root=hub_root, magicdata_url=magicdata_url, embedded=True,
         )
+        if httpd == "self_running":
+            return 0
+        if httpd is None:
+            print("[smoke-test] failed to bind local HTTP server", file=sys.stderr)
+            return 1
+        t = threading.Thread(target=httpd.serve_forever, name="sr-calc-smoke", daemon=True)
+        t.start()
+        ok = True
+        try:
+            with _LOCAL_OPENER.open(f"http://127.0.0.1:{port}/api/status", timeout=5) as r:
+                st = json.loads(r.read().decode("utf-8"))
+                required_keys = ("ok", "id", "version", "pid", "embedded")
+                if r.status != 200 or not st.get("ok") or st.get("id") != APP_ID or not all(k in st for k in required_keys):
+                    ok = False
+                    print(f"[smoke-test] invalid /api/status payload: {st}", file=sys.stderr)
+            for asset in ("/index.html", "/base.css", "/calc.css", "/calc.js", "/trace.js", "/assets/app.svg"):
+                with _LOCAL_OPENER.open(f"http://127.0.0.1:{port}{asset}", timeout=5) as r:
+                    if r.status != 200:
+                        ok = False
+                        print(f"[smoke-test] asset {asset} status={r.status}", file=sys.stderr)
+        except Exception as exc:
+            ok = False
+            print(f"[smoke-test] exception: {exc}", file=sys.stderr)
+        finally:
+            try:
+                httpd.shutdown()
+                httpd.server_close()
+            except Exception:
+                pass
+        return 0 if ok else 1
+
+    if args.no_gui:
+        win_ref = [None]
+        httpd, port = _start_local_server(
+            args.port, ui_dir, data_web_dir, inv_path, win_ref,
+            hub_root=hub_root, magicdata_url=magicdata_url, embedded=True,
+        )
+        if httpd == "self_running":
+            return 0
         if httpd is None:
             return 1
         t = threading.Thread(target=httpd.serve_forever, name="sr-calc-http", daemon=True)
@@ -990,8 +1139,6 @@ def main(argv=None) -> int:
                 env = os.environ.copy()
                 env["SR_CALC_REEXEC"] = "1"
                 cmd = [alt, os.path.abspath(__file__)] + (list(argv) if argv is not None else sys.argv[1:])
-                if args.smoke_test:
-                    return subprocess.run(cmd, cwd=APP_DIR, env=env).returncode
                 kw = {"cwd": APP_DIR, "env": env}
                 if os.name == "nt":
                     kw["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
@@ -1000,23 +1147,23 @@ def main(argv=None) -> int:
         _notify_error("未安装 pywebview", "未检测到 pywebview，请执行：pip install pywebview")
         return 1
 
-    ui_dir = _find_ui_dir(data_web_dir)
-    inv_path = _inventory_path(data_web_dir, hub_root)
     win_ref = [None]
     httpd, port = _start_local_server(
         args.port, ui_dir, data_web_dir, inv_path, win_ref,
-        hub_root=hub_root, magicdata_url=magicdata_url,
+        hub_root=hub_root, magicdata_url=magicdata_url, embedded=False,
     )
+    if httpd == "self_running":
+        return 0
     if httpd is None:
-        _log_event(hub_root, "ERROR", f"端口 {args.port}-{args.port + 9} 均被占用")
-        _notify_error("端口被占用", f"端口 {args.port}-{args.port + 9} 均被占用。")
+        _log_event(hub_root, "ERROR", f"无法绑定本地端口（起始 {args.port}）")
+        _notify_error("端口绑定失败", f"无法绑定本地服务端口（起始 {args.port}）。")
         return 1
 
     t = threading.Thread(target=httpd.serve_forever, name="sr-calc-http", daemon=True)
     t.start()
     _write_runtime_info(port)
     starrail_hub.register_service(APP_ID, f"http://127.0.0.1:{port}", version=APP_VERSION, root=hub_root)
-    _log_event(hub_root, "INFO", f"started v{APP_VERSION} on 127.0.0.1:{port} (data={data_web_dir or magicdata_url})")
+    _log_event(hub_root, "INFO", f"started v{APP_VERSION} on 127.0.0.1:{port} (data={data_web_dir or magicdata_url or 'pending-onboarding'})")
 
     qs = urllib.parse.urlencode({"desktop": "1", **push_payload})
     url = f"http://127.0.0.1:{port}/index.html?{qs}"
@@ -1064,22 +1211,6 @@ def main(argv=None) -> int:
     )
     win_ref[0] = win
 
-    smoke_ok = [True]
-
-    def _smoke(w):
-        try:
-            with _LOCAL_OPENER.open(f"http://127.0.0.1:{port}/api/status", timeout=5) as r:
-                if r.status != 200:
-                    smoke_ok[0] = False
-            time.sleep(1.2)
-        except Exception:
-            smoke_ok[0] = False
-        finally:
-            try:
-                w.destroy()
-            except Exception:
-                pass
-
     profile_dir = _profile_dir(hub_root)
     os.makedirs(profile_dir, exist_ok=True)
     start_kw = {
@@ -1088,15 +1219,17 @@ def main(argv=None) -> int:
         "private_mode": False,
         "storage_path": profile_dir,
     }
-    icon_cand = os.path.join(data_web_dir, "assets", "app.ico") if data_web_dir else ""
-    if icon_cand and os.path.isfile(icon_cand):
-        start_kw["icon"] = icon_cand
+    icon_cands = [
+        os.path.join(APP_DIR, "assets", "app.ico"),
+        os.path.join(getattr(sys, "_MEIPASS", ""), "calc_ui", "assets", "app.ico") if getattr(sys, "_MEIPASS", "") else "",
+    ]
+    for icon_cand in icon_cands:
+        if icon_cand and os.path.isfile(icon_cand):
+            start_kw["icon"] = icon_cand
+            break
 
     try:
-        if args.smoke_test:
-            webview.start(_smoke, win, **start_kw)
-        else:
-            webview.start(**start_kw)
+        webview.start(**start_kw)
     finally:
         starrail_hub.unregister_service(APP_ID, root=hub_root)
         _clear_runtime_info()
@@ -1106,7 +1239,7 @@ def main(argv=None) -> int:
             httpd.server_close()
         except Exception:
             pass
-    return 0 if smoke_ok[0] else 1
+    return 0
 
 
 if __name__ == "__main__":

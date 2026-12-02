@@ -1,11 +1,16 @@
+# Python & cache
 __pycache__/
 *.py[cod]
+.pytest_cache/
+
+# Build & PyInstaller artifacts
 build/
 dist/
 _internal/
 *.spec
 *.tmp
-StarRail-Calc.exe
-StarRail-Calc.exe.config
-StarRailCalc.exe
-StarRailCalc.exe.config
+*.log
+
+# Executables & Windows configs
+*.exe
+*.exe.config
